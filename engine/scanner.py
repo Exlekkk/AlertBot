@@ -124,7 +124,7 @@ class AMSTScanner:
             )
             delta_profile = build_delta_profile_context(klines_1h)
             vp = merge_delta_into_vp(vp, delta_profile)
-            ifvg = build_ifvg_context(klines_1h, timeframe="1h")
+            ifvg = build_ifvg_context(klines_1h, timeframe="1h", close_status="closed")
             # Per-TF structure: supply M-top (short aux) + independent demand W-bottom (long aux).
             # Each TF runs on its own closed bars + own IFVG zones — never copy 15m into 1H/4H.
             try:
@@ -157,10 +157,16 @@ class AMSTScanner:
                 return supply, demand
 
             supply_zones_1h, demand_zones_1h = _ifvg_supply_demand(ifvg)
-            # 15m uses 1H inverted IFVG bands as proximate zones (same as prior tip).
+            # 15m uses closed 1H imbalance bands as proximate zones (same set as
+            # the 1H path). Tag the source; do not present them as 15m-formed.
+            # Unclosed / later 1H results are rejected by htf_zones_usable_for_ltf
+            # and build_ifvg_context_as_of in replay — live fetch already drops
+            # the forming 1H bar, so the contemporaneous snapshot stays unchanged.
             supply_zones_15m, demand_zones_15m = supply_zones_1h, demand_zones_1h
+            zone_source_tf_15m = "1h"
+            zone_close_status_15m = "closed"
             try:
-                ifvg_4h = build_ifvg_context(klines_4h, timeframe="4h")
+                ifvg_4h = build_ifvg_context(klines_4h, timeframe="4h", close_status="closed")
             except Exception as exc_ifvg4:
                 self.logger.warning("ifvg_4h_failed error=%s", exc_ifvg4)
                 ifvg_4h = {"zones": [], "nearest_active": None, "approx": True, "timeframe": "4h"}
@@ -176,7 +182,13 @@ class AMSTScanner:
                     return {"approx": True, "timeframe": timeframe, "active": False, "reason": f"{label}_error"}
 
             structure_15m = _safe_struct(
-                "structure_15m", "15m", build_structure_15m_context, klines_15m, supply_zones=supply_zones_15m
+                "structure_15m",
+                "15m",
+                build_structure_15m_context,
+                klines_15m,
+                supply_zones=supply_zones_15m,
+                zone_source_tf=zone_source_tf_15m,
+                zone_close_status=zone_close_status_15m,
             )
             structure_15m_demand = _safe_struct(
                 "structure_15m_demand",
@@ -184,6 +196,8 @@ class AMSTScanner:
                 build_structure_15m_demand_context,
                 klines_15m,
                 demand_zones=demand_zones_15m,
+                zone_source_tf=zone_source_tf_15m,
+                zone_close_status=zone_close_status_15m,
             )
             structure_1h = _safe_struct(
                 "structure_1h", "1h", build_structure_1h_context, klines_1h, supply_zones=supply_zones_1h

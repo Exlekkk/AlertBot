@@ -684,6 +684,8 @@ def build_structure_supply_m_top_context(
     supply_zones: list[tuple[float, float]] | None = None,
     lookback: int = 48,
     max_bars_ago: int = 6,
+    zone_source_tf: str | None = None,
+    zone_close_status: str | None = None,
 ) -> dict[str, Any]:
     """Bundle TF-local M-top / supply-reject cues (own evidence; never reuse another TF)."""
 
@@ -695,6 +697,8 @@ def build_structure_supply_m_top_context(
         "reject_high": None,
         "active": False,
         "reason": "insufficient_history",
+        "zone_source_tf": zone_source_tf,
+        "zone_close_status": zone_close_status,
     }
     if len(klines) < 12:
         return empty
@@ -770,6 +774,8 @@ def build_structure_supply_m_top_context(
         "supply_zone": [round(chosen_supply[0], 2), round(chosen_supply[1], 2)] if chosen_supply else None,
         "active": active,
         "reason": reason,
+        "zone_source_tf": zone_source_tf,
+        "zone_close_status": zone_close_status,
     }
 
 
@@ -777,6 +783,8 @@ def build_structure_15m_context(
     klines_15m: list[dict],
     *,
     supply_zones: list[tuple[float, float]] | None = None,
+    zone_source_tf: str | None = None,
+    zone_close_status: str | None = None,
 ) -> dict[str, Any]:
     """Bundle 15m M-top / supply-reject cues for formal trial evidence."""
 
@@ -787,6 +795,8 @@ def build_structure_15m_context(
         supply_zones=supply_zones,
         lookback=48,
         max_bars_ago=6,
+        zone_source_tf=zone_source_tf,
+        zone_close_status=zone_close_status,
     )
 
 
@@ -794,6 +804,8 @@ def build_structure_1h_context(
     klines_1h: list[dict],
     *,
     supply_zones: list[tuple[float, float]] | None = None,
+    zone_source_tf: str | None = None,
+    zone_close_status: str | None = None,
 ) -> dict[str, Any]:
     """Independent 1H M-top / supply-reject evidence (not a 15m copy)."""
 
@@ -804,6 +816,8 @@ def build_structure_1h_context(
         supply_zones=supply_zones,
         lookback=36,
         max_bars_ago=4,
+        zone_source_tf=zone_source_tf or "1h",
+        zone_close_status=zone_close_status,
     )
 
 
@@ -811,6 +825,8 @@ def build_structure_4h_context(
     klines_4h: list[dict],
     *,
     supply_zones: list[tuple[float, float]] | None = None,
+    zone_source_tf: str | None = None,
+    zone_close_status: str | None = None,
 ) -> dict[str, Any]:
     """Independent 4H M-top / supply-reject evidence (not a 15m/1h copy)."""
 
@@ -821,5 +837,7 @@ def build_structure_4h_context(
         supply_zones=supply_zones,
         lookback=30,
         max_bars_ago=3,
+        zone_source_tf=zone_source_tf or "4h",
+        zone_close_status=zone_close_status,
     )
 
