@@ -60,8 +60,7 @@ def decide_trend_segment(
     trend_state = trend_state or {}
     ict = ict or {}
     cfg = TREND_ENGINE_CONFIG["score"]
-    # ICT/MSB structure-shift path hard-deleted. Formal alerts come from
-    # key_zones + evidence (IFVG / sweep / auto_range / delta / RAR / OTE).
+    # Formal alerts come from key_zones + evidence (IFVG / sweep / delta / RAR / OTE).
     # Keep this function as a no-alert shell for scanner API compatibility.
     if not ict and str(msb.get("direction", "neutral")) == "neutral" and not msb.get("structure_zone"):
         price = float(aux.get("price", 0.0) or 0.0)

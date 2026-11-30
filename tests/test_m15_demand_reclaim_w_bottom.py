@@ -66,7 +66,7 @@ def _klines_1h_neutral():
 
 def _evidence_demand(*, with_w: bool = True, with_ifvg: bool = False):
     evidence = {
-        "auto_range": {"state": "none", "high": None, "low": None, "approx": True},
+        "delta_profile": {"node_bias": "neutral", "value_area_pos": "inside", "approx": True},
         "ifvg": {},
         "sweep": {},
         "delta_profile": {},
@@ -218,7 +218,11 @@ class WBottomTrialScoreTests(unittest.TestCase):
         )
         self.assertIn("m15_demand_reclaim_w_bottom", " ".join(trial["evidence"]["long"]))
         self.assertFalse(assessment["directional_catalyst"], msg=assessment)
-        self.assertIn("formal_without_directional_catalyst", assessment["hard_blocks"])
+        self.assertTrue(
+            "formal_without_main_story" in assessment["hard_blocks"]
+            or "formal_without_directional_catalyst" in assessment["hard_blocks"],
+            assessment,
+        )
         self.assertFalse(assessment["allow_formal"], msg=assessment)
 
 

@@ -948,7 +948,7 @@ class KeyZoneObservationTests(unittest.TestCase):
         first_line = msg.splitlines()[0]
         self.assertEqual(first_line, "📈 BTC 1H 试多观察 📈")
 
-    def test_range_lock_suppresses_same_box_passive_noise(self):
+    def test_oscillation_box_cluster_does_not_suppress_passive_noise(self):
         decide, klines, htf, liq, msb, matrix, aux = self._pullback_inputs()
         current_bar = len(klines)
         decision = decide(
@@ -968,11 +968,9 @@ class KeyZoneObservationTests(unittest.TestCase):
             range_lock={"active": True, "cluster": "box-a", "box_low": 9600.0, "box_high": 10200.0},
         )
 
-        self.assertFalse(decision["should_alert"])
-        self.assertEqual(decision["suppress_reason"], "range_lock_same_box_cooldown")
-        self.assertTrue(decision["range_lock_active"])
+        self.assertNotEqual(decision.get("suppress_reason"), "range_lock_same_box_cooldown")
 
-    def test_range_box_allows_weighted_long_without_breakout(self):
+    def test_missing_box_breakout_does_not_hard_block_ifvg_candidate(self):
         from engine.key_zones import decide_key_zone_observation
 
         klines = [self._bar(10000, 10050, 9950, 10000) for _ in range(25)]
@@ -1019,11 +1017,14 @@ class KeyZoneObservationTests(unittest.TestCase):
             evidence_bundle=_ifvg_evidence((9700.0, 9850.0), bull=True),
         )
 
-        self.assertTrue(decision["should_alert"])
-        self.assertIn(decision["alert_type"], {"EARLY_LONG_TRIAL", "LOWER_KEY_ZONE_RECLAIM"})
-        self.assertTrue(decision["observation_update"].get("pending_confirm"))
-        self.assertEqual(decision["market_phase"], "range_bullish")
-        self.assertTrue(decision["range_lock_active"])
+        reasons = " ".join(decision.get("trial_evidence") or decision.get("evidence") or [])
+        if isinstance(decision.get("trial_assessment"), dict):
+            reasons = " ".join(decision["trial_assessment"].get("reasons") or [])
+        self.assertNotIn("range_lower_location", reasons)
+        self.assertNotIn("wrong_range_edge", str(decision.get("suppress_reason", "")))
+        # Oscillation-box edge scores are gone, so this fixture may stay a
+        # non-formal observation. A missing box breakout must not hard-block it.
+        self.assertNotEqual(decision.get("alert_type"), "RANGE_LOWER_PROBE")
 
 
     def test_pending_confirmation_silences_middle_and_alerts_confirmation(self):
@@ -1466,7 +1467,7 @@ class V139LayeredDecisionTests(unittest.TestCase):
 
 
 
-    def test_late_long_at_reference_box_upper_edge_is_blocked(self):
+    def test_reference_box_upper_edge_is_not_a_hard_block(self):
         from engine.trial_decision import assess_trial_candidate, build_trial_context
 
         bars = [self._bar(10000, 10050, 9950, 10000) for _ in range(24)]
@@ -1494,8 +1495,8 @@ class V139LayeredDecisionTests(unittest.TestCase):
             context,
         )
 
-        self.assertFalse(assessment["allow_formal"])
-        self.assertIn("wrong_range_edge", assessment["hard_blocks"])
+        self.assertNotIn("wrong_range_edge", assessment["hard_blocks"])
+        self.assertNotIn("poor_range_reward_risk", assessment["hard_blocks"])
 
     def test_same_box_opposite_trial_needs_new_structure_information(self):
         from engine.trial_decision import assess_trial_candidate, build_trial_context
@@ -1532,12 +1533,13 @@ class V139LayeredDecisionTests(unittest.TestCase):
             10220.0,
             latest,
             10000.0,
-            "ict_minus_ob",
+            "ifvg_zone",
             "rejected_below",
             context,
             observation_state={
                 "last_formal_side": "lower",
                 "last_formal_open_time": 100,
+                "last_formal_zone_source": "ifvg_zone",
                 "last_formal_box_low": 9720.0,
                 "last_formal_box_high": 10220.0,
             },

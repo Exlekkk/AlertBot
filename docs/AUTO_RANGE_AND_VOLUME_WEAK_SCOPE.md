@@ -1,22 +1,16 @@
-# Scope: Auto Range 低权 + 未收盘异常量能弱提醒
+# Scope: volume weak reminder (oscillation-box detector removed from scoring)
 
-Status: **Draft PR#32 — merge waits for L final pass + user awake**.  
-Rollback tip: **`ceb42f1`** (main before this Draft).  
+Status: volume-weak frequency and copy remain locked. Formal 1H scoring no longer
+consumes an oscillation-box indicator; users may still read that overlay on the chart.
 Does **not** change 1H formal trial titles (`EARLY_LONG_TRIAL` / `EARLY_SHORT_TRIAL`) or open TG by default.  
 Resident unit: `systemd/amst-volume-weak-shadow.service` (log-only; TG env still default off).
 
-## L locks (2026-10-25)
+## L locks
 
-### 1) Auto Range — low weight — **PASSED**
+### 1) Oscillation-box detector — removed from the bot
 
-| Rule | Detail |
-|------|--------|
-| Primary use | Recognize oscillation **box** (range location) |
-| Formal events | Only **pending → confirmed** `breakout_*` / `deviation_*` from `engine/auto_range.py` state machine |
-| Forbidden | Chasing instantaneous / raw Lux-like tags as high-weight drive |
-| Max role | Weak catalyst / stage **annotation** |
-| Forbidden | Naked chase; high-weight sole-drive of formal 试多/试空 |
-| Direction | Still from structure + liquidity / IFVG / POC + RAR (existing evidence path) |
+The bot no longer reads an oscillation-box indicator for scoring, location, catalysts,
+or hard gates. Formal location sources are IFVG, OTE, and POC.
 
 ### 2) Unclosed abnormal-volume weak reminder — **frequency + copy LOCKED**
 
@@ -31,26 +25,14 @@ Resident unit: `systemd/amst-volume-weak-shadow.service` (log-only; TG env still
 
 ## Isolation table
 
-| Concern | Formal 1H trial | Auto Range (this Draft) | Volume weak (this Draft) |
-|---------|-----------------|-------------------------|--------------------------|
-| Candle | Closed 1H | Closed 1H state machine | **Forming** 15m / 1H volume OK |
-| Score weight | Full evidence path | Event score **0.5** (was 1.5); box location unchanged | **No** formal score mutation |
-| Sole-drive 试多/试空 | Via directional catalyst gates | Auto Range **cannot** sole-drive (`breakout_matches` removed from `matching_fresh_event`) | Never |
-| Cooldown store | `SignalStateStore` / family | Unchanged | Own shadow dedupe only |
-| TG | Existing formal path | N/A (annotation only) | Env default **off** |
-| Titles | 试多/试空 | N/A | L-locked weak copy; forbid 试多/试空 |
-
-## Auto Range score change (code)
-
-| Event | Before | After |
-|-------|--------|-------|
-| `deviation_down` → long | `+1.5` `range_reclaim_after_break_down` | `+0.5` same token |
-| `deviation_up` → short | `+1.5` `range_reclaim_after_break_up` | `+0.5` same token |
-| `breakout_up` / `breakout_down` (confirmed) | no score (gate via `accepted_breakout`) | `+0.5` annotation token; still **not** sole `matching_fresh_event` |
-| `pending_break` | no score | no score (enforced + tests) |
-| Box edge location (`range_lower_location` / …) | `+1.5` / `-2.0` | **unchanged** (box recognition) |
-
-`accepted_breakout` still exempts wrong-edge / poor RR hard-blocks when confirmed — that is gate plumbing, not high-weight score drive.
+| Concern | Formal 1H trial | Volume weak |
+|---------|-----------------|-------------|
+| Candle | Closed 1H | **Forming** 15m / 1H volume OK |
+| Score weight | Full evidence path | **No** formal score mutation |
+| Sole-drive 试多/试空 | Via main-story + score gates | Never |
+| Cooldown store | `SignalStateStore` / family | Own shadow dedupe only |
+| TG | Existing formal path | Env default **off** |
+| Titles | 试多/试空 | L-locked weak copy; forbid 试多/试空 |
 
 ## Volume weak — frequency (**L-locked** into code)
 
@@ -87,15 +69,13 @@ vol≈{vol}  ratio≈{ratio}
 
 | Piece | Role |
 |-------|------|
-| `engine/auto_range.py` | State machine (unchanged semantics) |
-| `engine/trial_decision.py` | Demoted event weights + no sole-drive |
 | `engine/volume_weak.py` | Forming abnormal-volume evaluate + L-locked format |
 | `engine/x_signals.py` / `abnormal.py` | Shared volume floors only |
 | `scripts/run_volume_weak_shadow.py` | Log-only shadow (`--shadow`; never TG) |
 
 ## Phased delivery
 
-1. **PR#32** — Auto Range demotion + volume-weak code/shadow + L-locked frequency/copy + resident shadow unit; TG env default off.  
+1. Volume-weak code/shadow + L-locked frequency/copy + resident shadow unit; TG env default off.  
 2. **Calibrate** — watch `volume_weak_shadow.log` before enabling TG.  
 3. **Later** — TG enable after shadow healthy.
 
@@ -109,9 +89,6 @@ vol≈{vol}  ratio≈{ratio}
 
 ## Test plan
 
-- `pending_break` ⇒ no direction score tokens  
-- Confirmed `deviation_*` ⇒ weight `+0.5` not `+1.5`  
-- Confirmed `breakout_*` ⇒ annotation only; not sole directional catalyst  
 - Volume weak: forming bar can fire; `enabled=0` ⇒ `should_send_volume_weak_tg` false  
 - Frequency constants locked (1.8 / 4 / 2) + floors from x_signals  
 - Formatter matches L copy (偏多🟢/偏空🔴); forbids `试多` / `试空` / 草稿 / TODO  

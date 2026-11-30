@@ -210,7 +210,7 @@ class SweepTrialWeightAndFormalTests(unittest.TestCase):
             {},
             matrix,
             aux,
-            evidence_bundle={"sweep": sweep, "auto_range": {"state": "none", "approx": True}},
+            evidence_bundle={"sweep": sweep},
             range_lock={"active": False},
         )
         long_blob = " ".join(trial["evidence"]["long"])

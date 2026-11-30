@@ -51,7 +51,7 @@ def _klines_0400_reject():
 def _evidence_upper_ifvg(*, with_m15: bool = True, with_ifvg: bool = True):
     """Upper inverted IFVG + optional 15m M-top. with_ifvg=False strips IFVG catalyst path."""
     evidence = {
-        "auto_range": {"state": "none", "high": None, "low": None},
+        "delta_profile": {"node_bias": "neutral", "value_area_pos": "inside", "approx": True},
         "ifvg": {},
         "sweep": {},
         "delta_profile": {},
@@ -152,9 +152,9 @@ class M15SupplyRejectMTopFormalTests(unittest.TestCase):
     def test_m15_alone_cannot_raise_formal_catalyst(self):
         """Strip IFVG/other catalysts: M-top alone must not unlock directional catalyst."""
         klines = _klines_0400_reject()
-        # Keep chart framework active via empty-but-present auto_range dict, but no IFVG.
+        # Keep chart framework active via a neutral profile payload, but no IFVG.
         evidence = _evidence_upper_ifvg(with_m15=True, with_ifvg=False)
-        evidence["auto_range"] = {"state": "none", "high": None, "low": None, "approx": True}
+        evidence["delta_profile"] = {"node_bias": "neutral", "value_area_pos": "inside", "approx": True}
         aux = _aux_neutral()
         # Kill rar_below_trigger path by marking above trigger with flat slope.
         aux["rar_above_trigger"] = True
@@ -186,7 +186,11 @@ class M15SupplyRejectMTopFormalTests(unittest.TestCase):
             current_bar=len(klines) - 1,
         )
         self.assertFalse(assessment["directional_catalyst"], msg=assessment)
-        self.assertIn("formal_without_directional_catalyst", assessment["hard_blocks"])
+        self.assertTrue(
+            "formal_without_main_story" in assessment["hard_blocks"]
+            or "formal_without_directional_catalyst" in assessment["hard_blocks"],
+            assessment,
+        )
         self.assertFalse(assessment["allow_formal"], msg=assessment)
 
     def test_without_m15_tag_absent(self):

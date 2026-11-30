@@ -145,32 +145,6 @@ TREND_ENGINE_CONFIG = {
         "strong_reversal_volume_ratio": 1.15,
     },
     # --- evidence feature knobs (candle approx); see docs/ARCHITECTURE.md ---
-    "auto_range": {
-        "scan_scales": [1, 2, 3],  # Base + 2x + 3x
-        "base_length": 20,
-        "band_percentile": 90.0,
-        "signal_timing": "bar_close",
-        "atr_length": 200,
-        "compression_percentile": 40.0,
-        "calibration_lookback": 500,
-        "min_rotation": 0.18,
-        "touch_basis": "wick",
-        "min_touches": 3,
-        "touch_tolerance_atr": 0.10,
-        "max_drift": 0.45,
-        "min_containment": 0.70,
-        "anchoring": "extend",
-        "anchor_lookback": 300,
-        "min_range_bars": 10,
-        "absorb_overshoot": True,
-        "overshoot_tol_atr": 0.25,
-        "break_confirm": "close",
-        "breakout_buffer_atr": 0.25,
-        "merge_deviations": True,
-        "deviation_window": 6,
-        "cooldown_bars": 5,
-        "max_range_age": 0,
-    },
     "sweep_hunter": {
         # Detection defaults for the multi-scale sweep map. Unused trade-drawing
         # knobs are omitted on purpose so alerts never inherit TP / SL geometry.
@@ -245,7 +219,7 @@ TREND_ENGINE_CONFIG = {
         # location, invalid risk, stale/chased entries, or a clear opposite
         # structure advantage.
         "formal_min_score": 7.0,
-        "range_mid_min_score": 10.0,
+        "window_base_score": 2.5,
         "early_trial_min_score": 8.0,
         "direction_advantage_min": 1.0,
         "opposite_conflict_margin": 2.5,
@@ -253,7 +227,6 @@ TREND_ENGINE_CONFIG = {
         "max_recent_extension_atr": 2.3,
         "max_risk_atr": 2.4,
         "max_risk_pct": 0.018,
-        "min_range_reward_risk": 0.80,
         "range_lower_cut": 0.38,
         "range_upper_cut": 0.62,
         "opposite_flip_cooldown_bars": 6,

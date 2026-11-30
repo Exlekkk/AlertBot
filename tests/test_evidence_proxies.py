@@ -203,12 +203,11 @@ class TrialEvidenceBundlePreferenceTests(unittest.TestCase):
         return bars, htf, matrix, aux
 
     def test_prefers_evidence_bundle_over_side_channels(self):
-        """auto_range / sweep / delta / ifvg / core_levels read from evidence_bundle first."""
+        """sweep / delta / ifvg / core_levels read from evidence_bundle first."""
         from engine.trial_decision import build_trial_context
 
         bars, htf, matrix, aux = self._base()
         evidence_bundle = {
-            "auto_range": {"last_event": "deviation_down", "pending_break": None},
             "sweep": {
                 "swept": True,
                 "recent_sweep_valid": True,
@@ -244,19 +243,19 @@ class TrialEvidenceBundlePreferenceTests(unittest.TestCase):
             matrix,
             aux,
             vp={"delta_profile": {"node_bias": "bear", "value_area_pos": "below"}},
-            range_lock={"active": False, "auto_range": {"last_event": "deviation_up"}},
+            range_lock={"active": False},
             ict={},
             evidence_bundle=evidence_bundle,
         )
         long_reasons = " ".join(ctx.get("evidence", {}).get("long", []))
-        self.assertIn("range_reclaim_after_break_down", long_reasons)
+        self.assertNotIn("range_reclaim_after_break_down", long_reasons)
         self.assertIn("sweep_sell_side_reclaim", long_reasons)
         self.assertIn("profile_node_bull", long_reasons)
         self.assertIn("imbalance_inverted_support", long_reasons)
         self.assertIn("core_levels_reclaim_50", long_reasons)
-        # Confluence from structure tags (range/sweep/profile/ifvg), not core_levels.
+        # Confluence from structure tags (sweep/profile/ifvg), not core_levels.
         self.assertIn("evidence_confluence", long_reasons)
-        self.assertIn("auto_range", ctx.get("evidence_bundle_keys", []))
+        self.assertNotIn("auto_range", ctx.get("evidence_bundle_keys", []))
         self.assertIn("sweep", ctx.get("evidence_bundle_keys", []))
         self.assertIn("ifvg", ctx.get("evidence_bundle_keys", []))
 
@@ -355,7 +354,7 @@ class TrialFourGateFixesTests(unittest.TestCase):
         self.assertNotIn("sellside_sweep_reclaim", long_reasons)
         self.assertNotIn("sweep_sell_side_reclaim", long_reasons)
 
-    def test_pending_break_adds_no_direction_score(self):
+    def test_oscillation_box_events_add_no_direction_score(self):
         from engine.trial_decision import build_trial_context
 
         htf, matrix, aux = self._base_ctx()
@@ -366,10 +365,13 @@ class TrialFourGateFixesTests(unittest.TestCase):
             {},
             matrix,
             aux,
-            evidence_bundle={"auto_range": {"pending_break": "up", "last_event": None}},
+            evidence_bundle={"auto_range": {"pending_break": "up", "last_event": "deviation_down"}},
         )
-        long_reasons = " ".join(ctx["evidence"]["long"])
-        self.assertNotIn("range_break_pending", long_reasons)
+        blob = " ".join(ctx["evidence"]["long"] + ctx["evidence"]["short"])
+        self.assertNotIn("range_break_pending", blob)
+        self.assertNotIn("range_reclaim", blob)
+        self.assertNotIn("range_breakout", blob)
+        self.assertNotIn("auto_range", ctx.get("evidence_bundle_keys", []))
 
     def test_core_levels_not_directional_catalyst(self):
         from engine.trial_decision import assess_trial_candidate, build_trial_context

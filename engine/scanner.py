@@ -225,7 +225,6 @@ class AMSTScanner:
                     "reason": "structure_dow_error",
                 }
             evidence_bundle = {
-                "auto_range": range_lock.get("auto_range"),
                 "sweep": sweep,
                 "delta_profile": delta_profile,
                 "ifvg": ifvg,

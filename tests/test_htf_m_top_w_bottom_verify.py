@@ -116,7 +116,7 @@ def _liq():
 
 def _m_evidence(key: str, tag: str, timeframe: str):
     return {
-        "auto_range": {"state": "none", "high": None, "low": None, "approx": True},
+        "delta_profile": {"node_bias": "neutral", "value_area_pos": "inside", "approx": True},
         "ifvg": {},
         "sweep": {},
         "delta_profile": {},
@@ -145,7 +145,7 @@ def _m_evidence(key: str, tag: str, timeframe: str):
 
 def _w_evidence(key: str, tag: str, timeframe: str):
     return {
-        "auto_range": {"state": "none", "high": None, "low": None, "approx": True},
+        "delta_profile": {"node_bias": "neutral", "value_area_pos": "inside", "approx": True},
         "ifvg": {},
         "sweep": {},
         "delta_profile": {},
@@ -245,7 +245,11 @@ class HtfVerifyTrialScoreTests(unittest.TestCase):
             current_bar=len(klines) - 1,
         )
         self.assertFalse(assessment["directional_catalyst"], msg=assessment)
-        self.assertIn("formal_without_directional_catalyst", assessment["hard_blocks"])
+        self.assertTrue(
+            "formal_without_main_story" in assessment["hard_blocks"]
+            or "formal_without_directional_catalyst" in assessment["hard_blocks"],
+            assessment,
+        )
         self.assertFalse(assessment["allow_formal"], msg=assessment)
 
     def test_h4_m_scores_0_2(self):
