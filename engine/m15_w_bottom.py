@@ -147,6 +147,8 @@ def build_structure_demand_w_bottom_context(
     demand_zones: list[tuple[float, float]] | None = None,
     lookback: int = 48,
     max_bars_ago: int = 6,
+    zone_source_tf: str | None = None,
+    zone_close_status: str | None = None,
 ) -> dict[str, Any]:
     """Bundle TF-local W-bottom / demand-reclaim cues (independent of supply M-top)."""
 
@@ -158,6 +160,8 @@ def build_structure_demand_w_bottom_context(
         "reclaim_low": None,
         "active": False,
         "reason": "insufficient_history",
+        "zone_source_tf": zone_source_tf,
+        "zone_close_status": zone_close_status,
     }
     if len(klines) < 12:
         return empty
@@ -233,6 +237,8 @@ def build_structure_demand_w_bottom_context(
         "demand_zone": [round(chosen_demand[0], 2), round(chosen_demand[1], 2)] if chosen_demand else None,
         "active": active,
         "reason": reason,
+        "zone_source_tf": zone_source_tf,
+        "zone_close_status": zone_close_status,
     }
 
 
@@ -240,6 +246,8 @@ def build_structure_15m_demand_context(
     klines_15m: list[dict],
     *,
     demand_zones: list[tuple[float, float]] | None = None,
+    zone_source_tf: str | None = None,
+    zone_close_status: str | None = None,
 ) -> dict[str, Any]:
     """Bundle 15m W-bottom / demand-reclaim cues (independent of supply M-top)."""
 
@@ -250,6 +258,8 @@ def build_structure_15m_demand_context(
         demand_zones=demand_zones,
         lookback=48,
         max_bars_ago=6,
+        zone_source_tf=zone_source_tf,
+        zone_close_status=zone_close_status,
     )
 
 
@@ -257,6 +267,8 @@ def build_structure_1h_demand_context(
     klines_1h: list[dict],
     *,
     demand_zones: list[tuple[float, float]] | None = None,
+    zone_source_tf: str | None = None,
+    zone_close_status: str | None = None,
 ) -> dict[str, Any]:
     """Independent 1H W-bottom / demand-reclaim evidence (not a 15m copy)."""
 
@@ -267,6 +279,8 @@ def build_structure_1h_demand_context(
         demand_zones=demand_zones,
         lookback=36,
         max_bars_ago=4,
+        zone_source_tf=zone_source_tf or "1h",
+        zone_close_status=zone_close_status,
     )
 
 
@@ -274,6 +288,8 @@ def build_structure_4h_demand_context(
     klines_4h: list[dict],
     *,
     demand_zones: list[tuple[float, float]] | None = None,
+    zone_source_tf: str | None = None,
+    zone_close_status: str | None = None,
 ) -> dict[str, Any]:
     """Independent 4H W-bottom / demand-reclaim evidence (not a 15m/1h copy)."""
 
@@ -284,4 +300,6 @@ def build_structure_4h_demand_context(
         demand_zones=demand_zones,
         lookback=30,
         max_bars_ago=3,
+        zone_source_tf=zone_source_tf or "4h",
+        zone_close_status=zone_close_status,
     )

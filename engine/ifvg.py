@@ -19,10 +19,58 @@ def _f(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def htf_zones_usable_for_ltf(
+    *,
+    source_close_status: str,
+    source_close_time: Any = None,
+    ltf_event_time: Any = None,
+) -> bool:
+    """A lower-TF event may cite an HTF zone only when the HTF bar is already closed
+    and its close is not after the lower-TF event (no backfill of unclosed or later results).
+    """
+    if str(source_close_status).lower() != "closed":
+        return False
+    if ltf_event_time is None or source_close_time is None:
+        # Contemporaneous snapshot without stamps is allowed only when already closed.
+        return ltf_event_time is None and source_close_time is None
+    try:
+        src = int(source_close_time)
+        dst = int(ltf_event_time)
+    except (TypeError, ValueError):
+        return False
+    return src <= dst
+
+
+def build_ifvg_context_as_of(
+    klines: list[dict[str, Any]],
+    as_of_time: Any,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Build context from bars whose close_time is at or before as_of_time. No look-ahead."""
+    usable: list[dict[str, Any]] = []
+    try:
+        cutoff = int(as_of_time)
+    except (TypeError, ValueError):
+        cutoff = None
+    for bar in klines:
+        close_t = bar.get("close_time")
+        if cutoff is None or close_t in (None, ""):
+            continue
+        try:
+            if int(close_t) <= cutoff:
+                usable.append(bar)
+        except (TypeError, ValueError):
+            continue
+    kwargs.setdefault("close_status", "closed")
+    return build_ifvg_context(usable, **kwargs)
+
+
 def build_ifvg_context(
     klines: list[dict[str, Any]],
     *,
     timeframe: str = "1h",
+    close_status: str = "unknown",
+    selection: str = "class_priority",
 ) -> dict[str, Any]:
     cfg = TREND_ENGINE_CONFIG.get("ifvg", {})
     tf = timeframe.lower()
@@ -38,10 +86,14 @@ def build_ifvg_context(
     empty = {
         "zones": [],
         "nearest_active": None,
+        "nearest_inverted": None,
+        "nearest_unfilled": None,
         "approx": True,
         "candle_proxy": True,
         "reason": "insufficient_history",
         "timeframe": timeframe,
+        "close_status": close_status,
+        "selection": "class_priority",
         "min_size_pct": min_size,
         "params": {
             "display_mode": display_mode,
@@ -143,40 +195,64 @@ def build_ifvg_context(
             "start_bar": int(z["start_bar"]),
         })
 
-    # nearest_active priority:
-    # 1) active inverted (not invalidated) — touch/mitigated ignored
-    # 2) classic unfilled gaps (not mitigated, not inverted)
-    nearest = None
+    # nearest_active default: class priority (not global-nearest).
+    # 1) any valid inverted zone, nearest within that class
+    # 2) else unfilled classic gap, nearest within that class
+    # A far inverted zone can therefore outrank a nearer still-valid unfilled gap.
+    # selection="global_nearest" is an opt-in audit alternative and stays default-off.
     close = closes[-1]
-    candidates = [z for z in visible if z["inverted"] and not z["invalidated"]]
-    if not candidates:
-        candidates = [z for z in visible if (not z["inverted"]) and (not z["mitigated"]) and (not z["invalidated"])]
-    if candidates:
-        def _dist(z: dict[str, Any]) -> float:
-            mid = (z["top"] + z["bottom"]) / 2.0
-            return abs(close - mid)
 
-        best = min(candidates, key=_dist)
-        nearest = {
-            "top": round(best["top"], 2),
-            "bottom": round(best["bottom"], 2),
-            "direction": int(best["direction"]),
-            "inverted": bool(best["inverted"]),
-            "mitigated": bool(best["mitigated"]),
-            "invalidated": bool(best["invalidated"]),
-            "start_bar": int(best["start_bar"]),
+    def _dist(z: dict[str, Any]) -> float:
+        mid = (z["top"] + z["bottom"]) / 2.0
+        return abs(close - mid)
+
+    def _pack(z: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "top": round(z["top"], 2),
+            "bottom": round(z["bottom"], 2),
+            "direction": int(z["direction"]),
+            "inverted": bool(z["inverted"]),
+            "mitigated": bool(z["mitigated"]),
+            "invalidated": bool(z["invalidated"]),
+            "start_bar": int(z["start_bar"]),
+            "timeframe": timeframe,
         }
+
+    inverted_live = [z for z in visible if z["inverted"] and not z["invalidated"]]
+    unfilled_live = [
+        z for z in visible if (not z["inverted"]) and (not z["mitigated"]) and (not z["invalidated"])
+    ]
+    nearest_inverted = _pack(min(inverted_live, key=_dist)) if inverted_live else None
+    nearest_unfilled = _pack(min(unfilled_live, key=_dist)) if unfilled_live else None
+
+    rule = "class_priority"
+    if selection == "global_nearest":
+        # Isolated, default-off alternative. Formal callers must not pass this.
+        pool = inverted_live + unfilled_live
+        nearest = _pack(min(pool, key=_dist)) if pool else None
+        rule = "global_nearest_pending_confirmation"
+    else:
+        if inverted_live:
+            nearest = nearest_inverted
+        elif unfilled_live:
+            nearest = nearest_unfilled
+        else:
+            nearest = None
 
     return {
         "zones": zones,
         "nearest_active": nearest,
+        "nearest_inverted": nearest_inverted,
+        "nearest_unfilled": nearest_unfilled,
         "approx": True,
         "candle_proxy": True,
         "reason": "imbalance_approx" if zones else "no_gap",
         "timeframe": timeframe,
+        "close_status": close_status,
+        "selection": rule,
         "min_size_pct": min_size,
         "params": empty["params"],
     }
 
 
-__all__ = ["build_ifvg_context"]
+__all__ = ["build_ifvg_context", "build_ifvg_context_as_of", "htf_zones_usable_for_ltf"]
