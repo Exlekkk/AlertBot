@@ -65,6 +65,110 @@ def build_ifvg_context_as_of(
     return build_ifvg_context(usable, **kwargs)
 
 
+def _close_time_ms(bar: dict[str, Any] | None) -> int | None:
+    if not isinstance(bar, dict):
+        return None
+    value = bar.get("close_time")
+    try:
+        if value is None or value == "":
+            return None
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def latest_source_close_time(klines: list[dict[str, Any]], as_of_time: Any = None) -> int | None:
+    """Latest HTF close_time at or before as_of_time. Omits later-closed bars."""
+    cutoff = None
+    if as_of_time is not None:
+        try:
+            cutoff = int(as_of_time)
+        except (TypeError, ValueError):
+            return None
+    latest: int | None = None
+    for bar in klines:
+        close_t = _close_time_ms(bar)
+        if close_t is None:
+            continue
+        if cutoff is not None and close_t > cutoff:
+            continue
+        if latest is None or close_t > latest:
+            latest = close_t
+    return latest
+
+
+def supply_demand_zones(ifvg_ctx: dict[str, Any] | None) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Inverted, still-valid bands only — same filter the scanner uses for structure zones."""
+    supply: list[tuple[float, float]] = []
+    demand: list[tuple[float, float]] = []
+    for zone in list((ifvg_ctx or {}).get("zones") or []):
+        if not isinstance(zone, dict) or zone.get("invalidated") or not zone.get("inverted"):
+            continue
+        if zone.get("top") is None or zone.get("bottom") is None:
+            continue
+        direction = int(zone.get("direction") or 0)
+        band = (float(zone["bottom"]), float(zone["top"]))
+        if direction == 1:
+            supply.append(band)
+        elif direction == -1:
+            demand.append(band)
+    return supply, demand
+
+
+def cite_htf_ifvg_for_ltf_event(
+    htf_klines: list[dict[str, Any]],
+    ltf_event_time: Any,
+    *,
+    timeframe: str = "1h",
+    selection: str = "class_priority",
+) -> dict[str, Any]:
+    """Cite HTF zones for an LTF event from bars already closed by that event. No look-ahead."""
+    empty: dict[str, Any] = {
+        "timeframe": timeframe,
+        "zone_source_tf": timeframe,
+        "ltf_event_time": None,
+        "source_close_time": None,
+        "source_close_status": "closed",
+        "usable": False,
+        "ifvg": None,
+        "supply_zones": [],
+        "demand_zones": [],
+    }
+    try:
+        event_ms = int(ltf_event_time)
+    except (TypeError, ValueError):
+        return empty
+    source_close = latest_source_close_time(htf_klines, event_ms)
+    usable = htf_zones_usable_for_ltf(
+        source_close_status="closed",
+        source_close_time=source_close,
+        ltf_event_time=event_ms,
+    )
+    if not usable:
+        empty["ltf_event_time"] = event_ms
+        empty["source_close_time"] = source_close
+        return empty
+    ctx = build_ifvg_context_as_of(
+        htf_klines,
+        event_ms,
+        timeframe=timeframe,
+        close_status="closed",
+        selection=selection,
+    )
+    supply, demand = supply_demand_zones(ctx)
+    return {
+        "timeframe": timeframe,
+        "zone_source_tf": timeframe,
+        "ltf_event_time": event_ms,
+        "source_close_time": source_close,
+        "source_close_status": "closed",
+        "usable": True,
+        "ifvg": ctx,
+        "supply_zones": supply,
+        "demand_zones": demand,
+    }
+
+
 def build_ifvg_context(
     klines: list[dict[str, Any]],
     *,
@@ -255,4 +359,11 @@ def build_ifvg_context(
     }
 
 
-__all__ = ["build_ifvg_context", "build_ifvg_context_as_of", "htf_zones_usable_for_ltf"]
+__all__ = [
+    "build_ifvg_context",
+    "build_ifvg_context_as_of",
+    "cite_htf_ifvg_for_ltf_event",
+    "htf_zones_usable_for_ltf",
+    "latest_source_close_time",
+    "supply_demand_zones",
+]

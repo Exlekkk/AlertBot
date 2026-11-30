@@ -16,7 +16,7 @@ from engine.runtime_state import RuntimeStateStore
 from engine.range_lock import build_range_lock_context
 from engine.sweep_hunter import attach_path_context, build_sweep_context, merge_sweep_into_liquidity
 from engine.delta_profile import build_delta_profile_context, merge_delta_into_vp
-from engine.ifvg import build_ifvg_context
+from engine.ifvg import build_ifvg_context, cite_htf_ifvg_for_ltf_event, supply_demand_zones
 from engine.structure import (
     build_dow_structure_context,
     build_structure_15m_context,
@@ -81,7 +81,79 @@ class AMSTScanner:
             chart=chart,
         )
 
+    def replay_ltf_zone_citations(
+        self,
+        klines_1h: list[dict[str, Any]],
+        klines_15m: list[dict[str, Any]],
+        *,
+        event_times: list[Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """History/replay path: cite 1H zones for each 15m event as of that event.
+
+        Later-closed 1H bars in the supplied history are ignored. This path
+        does not send alerts or write runtime state.
+        """
+        times: list[Any]
+        if event_times is not None:
+            times = list(event_times)
+        else:
+            times = []
+            for bar in klines_15m:
+                try:
+                    close_t = bar.get("close_time")
+                    if close_t is None or close_t == "":
+                        continue
+                    times.append(int(close_t))
+                except (TypeError, ValueError, AttributeError):
+                    continue
+        snapshots: list[dict[str, Any]] = []
+        for event_time in times:
+            citation = cite_htf_ifvg_for_ltf_event(klines_1h, event_time, timeframe="1h")
+            try:
+                event_ms = int(event_time)
+            except (TypeError, ValueError):
+                event_ms = citation.get("ltf_event_time")
+            ltf_bars: list[dict[str, Any]] = []
+            if event_ms is not None:
+                for bar in klines_15m:
+                    try:
+                        close_t = bar.get("close_time")
+                        if close_t is None or close_t == "":
+                            continue
+                        if int(close_t) <= event_ms:
+                            ltf_bars.append(bar)
+                    except (TypeError, ValueError, AttributeError):
+                        continue
+            supply = list(citation.get("supply_zones") or [])
+            demand = list(citation.get("demand_zones") or [])
+            snapshots.append(
+                {
+                    "ltf_event_time": citation.get("ltf_event_time"),
+                    "source_close_time": citation.get("source_close_time"),
+                    "source_close_status": citation.get("source_close_status"),
+                    "zone_source_tf": citation.get("zone_source_tf") or "1h",
+                    "usable": bool(citation.get("usable")),
+                    "supply_zones": supply,
+                    "demand_zones": demand,
+                    "ifvg": citation.get("ifvg"),
+                    "structure_15m": build_structure_15m_context(
+                        ltf_bars,
+                        supply_zones=supply,
+                        zone_source_tf="1h",
+                        zone_close_status="closed",
+                    ),
+                    "structure_15m_demand": build_structure_15m_demand_context(
+                        ltf_bars,
+                        demand_zones=demand,
+                        zone_source_tf="1h",
+                        zone_close_status="closed",
+                    ),
+                }
+            )
+        return snapshots
+
     def health_check(self) -> dict[str, Any]:
+
         return {
             "ok": True,
             "status": "ok",
@@ -140,29 +212,26 @@ class AMSTScanner:
                 sweep = attach_path_context(sweep, sweep_15m)
             liq = merge_sweep_into_liquidity(liq, sweep)
 
-            def _ifvg_supply_demand(ifvg_ctx: dict[str, Any]) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
-                supply: list[tuple[float, float]] = []
-                demand: list[tuple[float, float]] = []
-                for z in list((ifvg_ctx or {}).get("zones") or []):
-                    if not isinstance(z, dict) or z.get("invalidated") or not z.get("inverted"):
-                        continue
-                    if z.get("top") is None or z.get("bottom") is None:
-                        continue
-                    direction = int(z.get("direction") or 0)
-                    band = (float(z["bottom"]), float(z["top"]))
-                    if direction == 1:
-                        supply.append(band)
-                    elif direction == -1:
-                        demand.append(band)
-                return supply, demand
-
-            supply_zones_1h, demand_zones_1h = _ifvg_supply_demand(ifvg)
-            # 15m uses closed 1H imbalance bands as proximate zones (same set as
-            # the 1H path). Tag the source; do not present them as 15m-formed.
-            # Unclosed / later 1H results are rejected by htf_zones_usable_for_ltf
-            # and build_ifvg_context_as_of in replay — live fetch already drops
-            # the forming 1H bar, so the contemporaneous snapshot stays unchanged.
-            supply_zones_15m, demand_zones_15m = supply_zones_1h, demand_zones_1h
+            supply_zones_1h, demand_zones_1h = supply_demand_zones(ifvg)
+            # 15m cites closed 1H imbalance bands as proximate zones. Tag the
+            # source; do not present them as 15m-formed. History/replay uses
+            # then-current (as-of) lookups so a later-closed 1H state cannot
+            # leak into an earlier 15m event. Live fetch already drops the
+            # forming 1H bar; as-of keeps that contemporaneous snapshot.
+            ltf_event_time = None
+            if klines_15m:
+                try:
+                    ltf_event_time = int(klines_15m[-1].get("close_time"))
+                except (TypeError, ValueError, AttributeError):
+                    ltf_event_time = None
+            if ltf_event_time is None:
+                supply_zones_15m, demand_zones_15m = [], []
+            else:
+                citation_15m = cite_htf_ifvg_for_ltf_event(
+                    klines_1h, ltf_event_time, timeframe="1h"
+                )
+                supply_zones_15m = list(citation_15m.get("supply_zones") or [])
+                demand_zones_15m = list(citation_15m.get("demand_zones") or [])
             zone_source_tf_15m = "1h"
             zone_close_status_15m = "closed"
             try:
@@ -170,7 +239,7 @@ class AMSTScanner:
             except Exception as exc_ifvg4:
                 self.logger.warning("ifvg_4h_failed error=%s", exc_ifvg4)
                 ifvg_4h = {"zones": [], "nearest_active": None, "approx": True, "timeframe": "4h"}
-            supply_zones_4h, demand_zones_4h = _ifvg_supply_demand(ifvg_4h)
+            supply_zones_4h, demand_zones_4h = supply_demand_zones(ifvg_4h)
 
             def _safe_struct(label: str, timeframe: str, builder, klines, **kwargs):
                 if not klines:
