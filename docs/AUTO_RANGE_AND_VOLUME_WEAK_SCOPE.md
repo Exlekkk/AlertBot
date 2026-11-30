@@ -1,7 +1,7 @@
 # Scope: volume weak reminder (oscillation-box detector removed from scoring)
 
 Status: volume-weak frequency and copy remain locked. Formal 1H scoring no longer
-consumes an oscillation-box indicator; users may still read that overlay on the chart.
+consumes an oscillation-box indicator.
 Does **not** change 1H formal trial titles (`EARLY_LONG_TRIAL` / `EARLY_SHORT_TRIAL`) or open TG by default.  
 Resident unit: `systemd/amst-volume-weak-shadow.service` (log-only; TG env still default off).
 
@@ -10,7 +10,7 @@ Resident unit: `systemd/amst-volume-weak-shadow.service` (log-only; TG env still
 ### 1) Oscillation-box detector — removed from the bot
 
 The bot no longer reads an oscillation-box indicator for scoring, location, catalysts,
-or hard gates. Formal location sources are IFVG, OTE, and POC.
+or hard gates.
 
 ### 2) Unclosed abnormal-volume weak reminder — **frequency + copy LOCKED**
 

@@ -42,7 +42,7 @@ Legacy adapters may remain in parallel while trial weighting is migrated. Public
 
 ## Volume weak (see scope doc)
 
-- Formal 1H scoring no longer consumes an oscillation-box indicator. Location sources for formal alerts are IFVG, OTE, and POC.
+- Formal 1H scoring no longer consumes an oscillation-box indicator.
 - **Unclosed abnormal-volume weak reminder** (`engine/volume_weak.py`): forming-bar volume path, isolated from formal 1H; TG gated by `AMST_ABNORMAL_VOLUME_WEAK_ENABLED` default `0`; shadow via `scripts/run_volume_weak_shadow.py`. Details: `docs/AUTO_RANGE_AND_VOLUME_WEAK_SCOPE.md`.
 
 ## Deploy
