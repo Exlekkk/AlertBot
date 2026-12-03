@@ -3,6 +3,7 @@ import unittest
 from engine.trend_messages import (
     KEY_ZONE_OBSERVATION_SUPPRESS_ALERT_TYPES,
     CONFIRM_SUPPRESS_ALERT_TYPES,
+    LARGE_MOVE_SEND_ALERT_TYPES,
     TRIAL_PROBE_SEND_ALERT_TYPES,
     should_send_alert_copy,
 )
@@ -42,6 +43,12 @@ class AlertSendPolicyTests(unittest.TestCase):
         ):
             self.assertFalse(should_send_alert_copy({"alert_type": alert_type}), alert_type)
             self.assertIn(alert_type, CONFIRM_SUPPRESS_ALERT_TYPES)
+
+    def test_allow_forming_large_move_types(self):
+        for alert_type in ("LARGE_MOVE_OBSERVE", "LARGE_MOVE_OBSERVE_UPGRADE"):
+            self.assertTrue(should_send_alert_copy({"alert_type": alert_type}), alert_type)
+            self.assertIn(alert_type, LARGE_MOVE_SEND_ALERT_TYPES)
+            self.assertNotIn(alert_type, TRIAL_PROBE_SEND_ALERT_TYPES)
 
     def test_unknown_type_not_sent(self):
         self.assertFalse(should_send_alert_copy({"alert_type": "NO_TRADE_RANGE"}))

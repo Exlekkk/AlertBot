@@ -75,3 +75,32 @@ def save_observation_state(symbol: str, timeframe: str, state: dict[str, Any]) -
     tmp = STATE_FILE.with_suffix(STATE_FILE.suffix + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(STATE_FILE)
+
+
+def load_large_move_state(symbol: str, timeframe: str = "1h") -> dict[str, Any]:
+    """Load additive forming large-move observation state."""
+    try:
+        if not STATE_FILE.exists():
+            return {}
+        data = json.loads(STATE_FILE.read_text())
+        bucket = data.get("_large_move", {})
+        stored = bucket.get(f"{symbol}|{timeframe}", {})
+        return dict(stored) if isinstance(stored, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_large_move_state(symbol: str, timeframe: str, state: dict[str, Any]) -> None:
+    """Persist additive forming large-move observation state."""
+    data: dict[str, Any] = {}
+    try:
+        if STATE_FILE.exists():
+            data = json.loads(STATE_FILE.read_text())
+    except Exception:
+        data = {}
+    bucket = data.setdefault("_large_move", {})
+    bucket[f"{symbol}|{timeframe}"] = dict(state)
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(STATE_FILE.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(STATE_FILE)

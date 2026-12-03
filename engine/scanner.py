@@ -16,7 +16,7 @@ from engine.runtime_state import RuntimeStateStore
 from engine.range_lock import build_range_lock_context
 from engine.sweep_hunter import attach_path_context, build_sweep_context, merge_sweep_into_liquidity
 from engine.delta_profile import build_delta_profile_context, merge_delta_into_vp
-from engine.ifvg import build_ifvg_context
+from engine.ifvg import build_ifvg_context, cite_htf_ifvg_for_ltf_event, supply_demand_zones
 from engine.structure import (
     build_dow_structure_context,
     build_structure_15m_context,
@@ -31,8 +31,9 @@ from engine.m15_w_bottom import (
 from engine.trend_matrix import build_trend_matrix_proxy
 from engine.volume_profile import build_volume_profile_context
 from engine.trend_messages import format_trend_message, should_send_alert_copy
+from engine.large_move_observe import evaluate_forming_large_move
 from engine.trend_segments import decide_trend_segment
-from engine.trend_snapshot import load_observation_state, load_trend_state, make_snapshot_key, save_observation_state, save_trend_state
+from engine.trend_snapshot import load_large_move_state, load_observation_state, load_trend_state, make_snapshot_key, save_large_move_state, save_observation_state, save_trend_state
 from services.logger import get_logger
 from services.telegram import TelegramSendError, send_telegram_message
 
@@ -81,7 +82,79 @@ class AMSTScanner:
             chart=chart,
         )
 
+    def replay_ltf_zone_citations(
+        self,
+        klines_1h: list[dict[str, Any]],
+        klines_15m: list[dict[str, Any]],
+        *,
+        event_times: list[Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """History/replay path: cite 1H zones for each 15m event as of that event.
+
+        Later-closed 1H bars in the supplied history are ignored. This path
+        does not send alerts or write runtime state.
+        """
+        times: list[Any]
+        if event_times is not None:
+            times = list(event_times)
+        else:
+            times = []
+            for bar in klines_15m:
+                try:
+                    close_t = bar.get("close_time")
+                    if close_t is None or close_t == "":
+                        continue
+                    times.append(int(close_t))
+                except (TypeError, ValueError, AttributeError):
+                    continue
+        snapshots: list[dict[str, Any]] = []
+        for event_time in times:
+            citation = cite_htf_ifvg_for_ltf_event(klines_1h, event_time, timeframe="1h")
+            try:
+                event_ms = int(event_time)
+            except (TypeError, ValueError):
+                event_ms = citation.get("ltf_event_time")
+            ltf_bars: list[dict[str, Any]] = []
+            if event_ms is not None:
+                for bar in klines_15m:
+                    try:
+                        close_t = bar.get("close_time")
+                        if close_t is None or close_t == "":
+                            continue
+                        if int(close_t) <= event_ms:
+                            ltf_bars.append(bar)
+                    except (TypeError, ValueError, AttributeError):
+                        continue
+            supply = list(citation.get("supply_zones") or [])
+            demand = list(citation.get("demand_zones") or [])
+            snapshots.append(
+                {
+                    "ltf_event_time": citation.get("ltf_event_time"),
+                    "source_close_time": citation.get("source_close_time"),
+                    "source_close_status": citation.get("source_close_status"),
+                    "zone_source_tf": citation.get("zone_source_tf") or "1h",
+                    "usable": bool(citation.get("usable")),
+                    "supply_zones": supply,
+                    "demand_zones": demand,
+                    "ifvg": citation.get("ifvg"),
+                    "structure_15m": build_structure_15m_context(
+                        ltf_bars,
+                        supply_zones=supply,
+                        zone_source_tf="1h",
+                        zone_close_status="closed",
+                    ),
+                    "structure_15m_demand": build_structure_15m_demand_context(
+                        ltf_bars,
+                        demand_zones=demand,
+                        zone_source_tf="1h",
+                        zone_close_status="closed",
+                    ),
+                }
+            )
+        return snapshots
+
     def health_check(self) -> dict[str, Any]:
+
         return {
             "ok": True,
             "status": "ok",
@@ -124,7 +197,7 @@ class AMSTScanner:
             )
             delta_profile = build_delta_profile_context(klines_1h)
             vp = merge_delta_into_vp(vp, delta_profile)
-            ifvg = build_ifvg_context(klines_1h, timeframe="1h")
+            ifvg = build_ifvg_context(klines_1h, timeframe="1h", close_status="closed")
             # Per-TF structure: supply M-top (short aux) + independent demand W-bottom (long aux).
             # Each TF runs on its own closed bars + own IFVG zones — never copy 15m into 1H/4H.
             try:
@@ -140,31 +213,34 @@ class AMSTScanner:
                 sweep = attach_path_context(sweep, sweep_15m)
             liq = merge_sweep_into_liquidity(liq, sweep)
 
-            def _ifvg_supply_demand(ifvg_ctx: dict[str, Any]) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
-                supply: list[tuple[float, float]] = []
-                demand: list[tuple[float, float]] = []
-                for z in list((ifvg_ctx or {}).get("zones") or []):
-                    if not isinstance(z, dict) or z.get("invalidated") or not z.get("inverted"):
-                        continue
-                    if z.get("top") is None or z.get("bottom") is None:
-                        continue
-                    direction = int(z.get("direction") or 0)
-                    band = (float(z["bottom"]), float(z["top"]))
-                    if direction == 1:
-                        supply.append(band)
-                    elif direction == -1:
-                        demand.append(band)
-                return supply, demand
-
-            supply_zones_1h, demand_zones_1h = _ifvg_supply_demand(ifvg)
-            # 15m uses 1H inverted IFVG bands as proximate zones (same as prior tip).
-            supply_zones_15m, demand_zones_15m = supply_zones_1h, demand_zones_1h
+            supply_zones_1h, demand_zones_1h = supply_demand_zones(ifvg)
+            # 15m cites closed 1H imbalance bands as proximate zones. Tag the
+            # source; do not present them as 15m-formed. History/replay uses
+            # then-current (as-of) lookups so a later-closed 1H state cannot
+            # leak into an earlier 15m event. Live fetch already drops the
+            # forming 1H bar; as-of keeps that contemporaneous snapshot.
+            ltf_event_time = None
+            if klines_15m:
+                try:
+                    ltf_event_time = int(klines_15m[-1].get("close_time"))
+                except (TypeError, ValueError, AttributeError):
+                    ltf_event_time = None
+            if ltf_event_time is None:
+                supply_zones_15m, demand_zones_15m = [], []
+            else:
+                citation_15m = cite_htf_ifvg_for_ltf_event(
+                    klines_1h, ltf_event_time, timeframe="1h"
+                )
+                supply_zones_15m = list(citation_15m.get("supply_zones") or [])
+                demand_zones_15m = list(citation_15m.get("demand_zones") or [])
+            zone_source_tf_15m = "1h"
+            zone_close_status_15m = "closed"
             try:
-                ifvg_4h = build_ifvg_context(klines_4h, timeframe="4h")
+                ifvg_4h = build_ifvg_context(klines_4h, timeframe="4h", close_status="closed")
             except Exception as exc_ifvg4:
                 self.logger.warning("ifvg_4h_failed error=%s", exc_ifvg4)
                 ifvg_4h = {"zones": [], "nearest_active": None, "approx": True, "timeframe": "4h"}
-            supply_zones_4h, demand_zones_4h = _ifvg_supply_demand(ifvg_4h)
+            supply_zones_4h, demand_zones_4h = supply_demand_zones(ifvg_4h)
 
             def _safe_struct(label: str, timeframe: str, builder, klines, **kwargs):
                 if not klines:
@@ -176,7 +252,13 @@ class AMSTScanner:
                     return {"approx": True, "timeframe": timeframe, "active": False, "reason": f"{label}_error"}
 
             structure_15m = _safe_struct(
-                "structure_15m", "15m", build_structure_15m_context, klines_15m, supply_zones=supply_zones_15m
+                "structure_15m",
+                "15m",
+                build_structure_15m_context,
+                klines_15m,
+                supply_zones=supply_zones_15m,
+                zone_source_tf=zone_source_tf_15m,
+                zone_close_status=zone_close_status_15m,
             )
             structure_15m_demand = _safe_struct(
                 "structure_15m_demand",
@@ -184,6 +266,8 @@ class AMSTScanner:
                 build_structure_15m_demand_context,
                 klines_15m,
                 demand_zones=demand_zones_15m,
+                zone_source_tf=zone_source_tf_15m,
+                zone_close_status=zone_close_status_15m,
             )
             structure_1h = _safe_struct(
                 "structure_1h", "1h", build_structure_1h_context, klines_1h, supply_zones=supply_zones_1h
@@ -225,7 +309,6 @@ class AMSTScanner:
                     "reason": "structure_dow_error",
                 }
             evidence_bundle = {
-                "auto_range": range_lock.get("auto_range"),
                 "sweep": sweep,
                 "delta_profile": delta_profile,
                 "ifvg": ifvg,
@@ -262,8 +345,10 @@ class AMSTScanner:
                     )
                     if observation.get("observation_update") is not None and not observation.get("should_alert"):
                         save_observation_state(self.symbol, "1h", observation["observation_update"])
+                    # Publish the key-zone decision even when it does not alert,
+                    # so suppress reasons stay on the logged payload.
+                    decision = observation
                     if observation.get("should_alert"):
-                        decision = observation
                         observation_selected = True
                 except Exception as obs_exc:
                     self.logger.warning("key_zone_observation_failed symbol=%s error=%s", self.symbol, obs_exc)
@@ -312,7 +397,33 @@ class AMSTScanner:
                     except TelegramSendError:
                         pass
 
-            summary = {"decision": decision, "sent": sent}
+            large_move = None
+            try:
+                raw_1h = self.market_data.get_klines(self.symbol, interval="1h", limit=KLINE_LIMIT)
+                lm_state = load_large_move_state(self.symbol, "1h")
+                large_move = evaluate_forming_large_move(self.symbol, raw_1h, state=lm_state)
+                if large_move.get("state_update") is not None and not large_move.get("should_alert"):
+                    save_large_move_state(self.symbol, "1h", large_move["state_update"])
+                if large_move.get("should_alert"):
+                    large_move["signature"] = make_snapshot_key(large_move)
+                    if self.state_store.should_send(large_move) and should_send_alert_copy(large_move):
+                        msg = format_trend_message(large_move)
+                        try:
+                            send_telegram_message(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, msg)
+                            self.state_store.mark_sent(large_move)
+                            self.runtime_state.mark_sent_signal(large_move)
+                            if large_move.get("state_update") is not None:
+                                save_large_move_state(self.symbol, "1h", large_move["state_update"])
+                            sent += 1
+                        except TelegramSendError:
+                            pass
+                    elif large_move.get("state_update") is not None:
+                        save_large_move_state(self.symbol, "1h", large_move["state_update"])
+                        self.state_store.mark_sent(large_move)
+            except Exception as move_exc:
+                self.logger.warning("large_move_observe_failed symbol=%s error=%s", self.symbol, move_exc)
+
+            summary = {"decision": decision, "sent": sent, "large_move": large_move}
             self.runtime_state.mark_scan(ok=True, symbol=self.symbol, summary=summary)
             return {"ok": True, "symbol": self.symbol, "sent": sent, "summary": summary}
         except Exception as exc:

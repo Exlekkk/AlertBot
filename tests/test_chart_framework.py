@@ -239,6 +239,7 @@ class LayeredDecisionSafetyTests(unittest.TestCase):
         state = {
             "last_formal_side": "lower",
             "last_formal_open_time": 10,
+            "last_formal_zone_source": "ifvg_zone",
             "last_formal_box_low": 97.0,
             "last_formal_box_high": 103.0,
         }
@@ -249,7 +250,7 @@ class LayeredDecisionSafetyTests(unittest.TestCase):
             98.0,
             {"open": 99.0, "high": 100.0, "low": 98.7, "close": 99.5, "atr": 1.0},
             99.0,
-            "fvg_zone",
+            "ifvg_zone",
             "reclaimed_above",
             context,
             observation_state=state,

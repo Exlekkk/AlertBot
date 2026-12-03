@@ -495,7 +495,9 @@ def _ict_entry_boundary(
 def _source_priority(source: str) -> int:
     if source in {"ifvg_zone", "fibonacci_ote"}:
         return 0
-    if source == "fvg_zone":
+    if source == "poc_zone":
+        return 1
+    if source in {"fvg_zone", "imbalance_zone"}:
         return 2
     return 4
 
@@ -640,19 +642,40 @@ def _select_zone(
             has_structural_context = True
 
     # Old VP fvg_profile / high_volume_pivots zones removed from observation.
-    _ = vp  # accepted for API compat / attach_vp_fields blockers only
+    # Oscillation-box edge locations are no longer observation sources.
 
-    # MSB-OB / ICT structure zones hard-deleted.
-
-    # Range edges are allowed only when there is a valid context behind them
-    # (recent sweep / FVG / structure).  This preserves useful range-boundary
-    # alerts without turning every high/low into a Telegram message.
-    if has_structural_context or not cfg.get("range_edge_requires_context", True):
-        prev_low = float(liq.get("prev_low", close))
-        prev_high = float(liq.get("prev_high", close))
-        range_pad = max(atr * cfg["range_edge_atr_mult"], close * cfg["touch_pct"])
-        zones.append({"side": "lower", "source": "range_lower_zone", "zone": _ordered_zone((prev_low - range_pad, prev_low + range_pad))})
-        zones.append({"side": "upper", "source": "range_upper_zone", "zone": _ordered_zone((prev_high - range_pad, prev_high + range_pad))})
+    delta = evidence_bundle.get("delta_profile") if isinstance(evidence_bundle.get("delta_profile"), dict) else {}
+    if not delta:
+        delta = vp.get("delta_profile") if isinstance(vp.get("delta_profile"), dict) else {}
+    poc = delta.get("poc")
+    if poc is None:
+        poc = vp.get("poc")
+    if poc is not None:
+        poc_val = float(poc)
+        poc_zone = _ordered_zone((poc_val - pad, poc_val + pad))
+        relation = _zone_relation(latest, poc_zone, pad)
+        touched = relation != "none" or bool(vp.get("near_hvn_or_poc"))
+        if not touched:
+            high = float(latest.get("high", close))
+            low = float(latest.get("low", close))
+            touched = high >= poc_zone[0] - pad and low <= poc_zone[1] + pad
+        if touched:
+            node_bias = str(delta.get("node_bias") or "neutral")
+            if node_bias == "bull":
+                poc_side = "lower"
+            elif node_bias == "bear":
+                poc_side = "upper"
+            else:
+                poc_side = "lower" if close >= poc_val else "upper"
+            zones.append(
+                {
+                    "side": poc_side,
+                    "source": "poc_zone",
+                    "zone": poc_zone,
+                    "interaction": relation if relation != "none" else _zone_relation(latest, poc_zone, pad),
+                }
+            )
+    _ = has_structural_context
 
     lower_hits = [
         dict(z, interaction=z.get("interaction") or _zone_relation(latest, z["zone"], pad))
@@ -681,6 +704,7 @@ def _select_zone(
             in {
                 "ifvg_zone",
                 "fibonacci_ote",
+                "poc_zone",
             }
         ]
         return poi or hits
@@ -880,9 +904,6 @@ def decide_key_zone_observation(
         elif fast_down:
             alert_type = "FAST_PULLBACK_OBSERVE"
             phase = "fast_pullback"
-        elif zone_source == "range_lower_zone":
-            alert_type = "RANGE_LOWER_PROBE"
-            phase = "range_lower_probe"
         else:
             alert_type = "LOWER_KEY_ZONE_TEST"
             phase = "lower_test"
@@ -895,9 +916,6 @@ def decide_key_zone_observation(
         elif fast_up:
             alert_type = "FAST_REBOUND_OBSERVE"
             phase = "fast_rebound"
-        elif zone_source == "range_upper_zone":
-            alert_type = "RANGE_UPPER_PROBE"
-            phase = "range_upper_probe"
         else:
             alert_type = "UPPER_KEY_ZONE_TEST"
             phase = "upper_test"
@@ -936,7 +954,6 @@ def decide_key_zone_observation(
         phase = "early_long_trial" if side == "lower" else "early_short_trial"
     elif not formal_reaction:
         severe_passive_blocks = {
-            "wrong_range_edge",
             "opposite_structure_dominates",
             "short_into_active_ict_plus_ob",
             "long_into_active_ict_minus_ob",
@@ -980,8 +997,6 @@ def decide_key_zone_observation(
         "fast_rebound",
         "lower_test",
         "upper_test",
-        "range_lower_probe",
-        "range_upper_probe",
     }
     prev_range_lock_cluster = str(observation_state.get("range_lock_cluster", ""))
     bars_since_range_lock_alert = _bars_between(current_bar, observation_state.get("range_lock_last_alert_open_time"))
@@ -996,12 +1011,6 @@ def decide_key_zone_observation(
         suppress_reason = trial_quality_suppress_reason
     elif score < cfg["min_observation_score"]:
         suppress_reason = "below_observation_score"
-    elif range_lock_active and passive_observation and same_range_lock and bars_since_range_lock_alert is not None and bars_since_range_lock_alert < int(TREND_ENGINE_CONFIG["range_lock"].get("cooldown_bars", 8)):
-        suppress_reason = "range_lock_same_box_cooldown"
-    elif range_lock_active and passive_observation and same_cluster:
-        suppress_reason = "range_lock_same_zone_no_new_information"
-    elif range_lock_active and passive_observation and zone_source.startswith("range_"):
-        suppress_reason = "range_lock_ignore_range_edge"
     elif was_inside and same_cluster and phase == prev_phase:
         suppress_reason = "inside_zone_unchanged"
     elif was_inside and same_exact_zone and phase == prev_phase:
@@ -1058,12 +1067,13 @@ def decide_key_zone_observation(
                 "pending_zone_cluster": zone_cluster,
                 "pending_source_price": round(close, 2),
                 "pending_source_score": trial_assessment.get("score", 0.0),
-                "pending_range_cluster": range_lock_cluster if range_lock_active else "",
+                "pending_range_cluster": "",
                 "last_formal_side": side,
                 "last_formal_open_time": current_bar,
-                "last_formal_range_cluster": range_lock_cluster if range_lock_active else "",
-                "last_formal_box_low": trial_context.get("box_low"),
-                "last_formal_box_high": trial_context.get("box_high"),
+                "last_formal_range_cluster": "",
+                "last_formal_zone_source": zone_source,
+                "last_formal_box_low": zone[0],
+                "last_formal_box_high": zone[1],
                 "last_formal_score": trial_assessment.get("score", 0.0),
             }
         )

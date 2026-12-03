@@ -113,6 +113,7 @@ def _shift_locked(current: float | None, lagged: float | None, previous: float |
 class _Level:
     price: float
     birth: int
+    level_id: str = ""
     strength: float = 0.0
     last_norm: float | None = None
     last_cell_height: float | None = None
@@ -133,6 +134,8 @@ class _EndedLevel:
     side: str
     reason: str
     ended_bar: int
+    level_id: str = ""
+    birth: int | None = None
 
 
 @dataclass
@@ -178,8 +181,11 @@ class _SideMap:
             if dist <= tolerance and (best is None or dist < best):
                 match = idx - 1
         if match is None:
-            self.levels.insert(idx, _Level(price=price, birth=bar_index))
+            level_id = f"{self._side_name()}:{price}:{bar_index}"
+            self.levels.insert(idx, _Level(price=price, birth=bar_index, level_id=level_id))
         else:
+            # Still-active merge keeps the existing identity; a later rebuild after
+            # the level has ended inserts a new row with a new birth and level_id.
             self.levels[match].birth = bar_index
 
     def prune_expired(self, bar_index: int, max_age: int) -> None:
@@ -191,21 +197,28 @@ class _SideMap:
                 kept.append(lv)
         self.levels = kept
 
-    def mitigate(self, mitigation_price: float, bar_index: int) -> int:
+    def mitigate(self, mitigation_price: float, bar_index: int, reason: str = "wick") -> int:
         removed = 0
         while self.levels:
             last = self.levels[-1]
             hit = last.price <= mitigation_price if self.descending else last.price >= mitigation_price
             if not hit:
                 break
-            self._remember_ended(last, bar_index, "wick")
+            self._remember_ended(last, bar_index, reason)
             self.levels.pop()
             removed += 1
         return removed
 
     def _remember_ended(self, lv: _Level, bar_index: int, reason: str) -> None:
         self.ended.append(
-            _EndedLevel(price=lv.price, side=self._side_name(), reason=reason, ended_bar=bar_index)
+            _EndedLevel(
+                price=lv.price,
+                side=self._side_name(),
+                reason=reason,
+                ended_bar=bar_index,
+                level_id=lv.level_id,
+                birth=lv.birth,
+            )
         )
         if len(self.ended) > _ENDED_MEMORY:
             self.ended = self.ended[-_ENDED_MEMORY:]
@@ -297,7 +310,14 @@ class _SideMap:
     def active_payload(self) -> list[dict[str, Any]]:
         side = self._side_name()
         return [
-            {"price": round(lv.price, 2), "side": side, "strength": round(lv.strength, 3)}
+            {
+                "price": round(lv.price, 2),
+                "side": side,
+                "strength": round(lv.strength, 3),
+                "strength_kind": "candle_proxy_not_resting_size",
+                "birth": int(lv.birth),
+                "level_id": lv.level_id or f"{side}:{lv.price}:{lv.birth}",
+            }
             for lv in self.levels
         ][-12:]
 
@@ -308,6 +328,8 @@ class _SideMap:
                 "side": item.side,
                 "reason": item.reason,
                 "ended_bar": item.ended_bar,
+                "birth": item.birth,
+                "level_id": item.level_id,
             }
             for item in self.ended[-12:]
         ]
@@ -434,8 +456,9 @@ def build_sweep_context(
         upper_bands, upper_reclaim, upper_avg = uppers.visible_sweep_stats(high, i, cell_width)
         lower_bands, lower_reclaim, lower_avg = lowers.visible_sweep_stats(low, i, cell_width)
 
-        uppers.mitigate(upper_mitigation, i)
-        lowers.mitigate(lower_mitigation, i)
+        touch_reason = "wick" if remove_on_wick else "close"
+        uppers.mitigate(upper_mitigation, i, touch_reason)
+        lowers.mitigate(lower_mitigation, i, touch_reason)
 
         upper_ok = (not filter_by_strength) or upper_avg >= strength_floor
         lower_ok = (not filter_by_strength) or lower_avg >= strength_floor

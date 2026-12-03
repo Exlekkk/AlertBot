@@ -79,10 +79,17 @@ CONFIRM_SUPPRESS_ALERT_TYPES = {
 }
 
 
+# Forming-bar large-move observations are a separate send path, not formal trials.
+LARGE_MOVE_SEND_ALERT_TYPES = {
+    "LARGE_MOVE_OBSERVE",
+    "LARGE_MOVE_OBSERVE_UPGRADE",
+}
+
+
 def should_send_alert_copy(decision: dict) -> bool:
-    """True only for allowlisted 试多/试空 probe templates."""
+    """True for allowlisted formal trial templates or forming large-move copy."""
     alert_type = str(decision.get("alert_type", "") or "")
-    return alert_type in TRIAL_PROBE_SEND_ALERT_TYPES
+    return alert_type in TRIAL_PROBE_SEND_ALERT_TYPES or alert_type in LARGE_MOVE_SEND_ALERT_TYPES
 
 
 def _is_pin_context(d: dict) -> bool:
@@ -558,10 +565,41 @@ def _format_confirmation(d: dict) -> str:
         f"若突破 {float(d['invalid_level']):.2f}，需要重新评估结构。",
     )
 
+def format_large_move_message(d: dict) -> str:
+    """Copy for an unclosed 1H large-move observation. Not an entry signal."""
+    alert_type = str(d.get("alert_type", ""))
+    upgrade = alert_type == "LARGE_MOVE_OBSERVE_UPGRADE"
+    title = "📍 BTC 1H 大波动观察（升级）" if upgrade else "📍 BTC 1H 大波动观察"
+    direction = "向上" if str(d.get("direction")) == "long" else "向下"
+    open_ = float(d.get("bar_open", d.get("zone_low") or d.get("price") or 0.0) or 0.0)
+    extreme = float(d.get("extreme", d.get("invalid_level") or d.get("price") or 0.0) or 0.0)
+    close = float(d.get("price", 0.0) or 0.0)
+    status = (
+        "当前 1H K线尚未收盘，波幅较前一次观察进一步扩大。"
+        if upgrade
+        else "当前 1H K线尚未收盘，已出现单向大幅波动。"
+    )
+    text = (
+        f"{title}\n\n"
+        f"📌 状态：\n"
+        f"{status}\n"
+        "这不是开仓信号。\n\n"
+        f"方向：{direction}\n"
+        f"开盘：{open_:.2f}\n"
+        f"当前极值：{extreme:.2f}\n"
+        f"当前价：{close:.2f}\n\n"
+        "✅ 结论：\n"
+        "仅作盘中观察，不构成 1H 正式结构提醒。"
+    )
+    return _sanitize(_dedupe_major_sections(text))
+
+
 def format_trend_message(d: dict) -> str:
     direction = d.get("direction", "neutral")
     alert_type = str(d.get("alert_type", ""))
 
+    if alert_type in LARGE_MOVE_SEND_ALERT_TYPES:
+        return format_large_move_message(d)
     if alert_type in CONFIRMATION_ALERTS:
         text = _format_confirmation(d)
     elif alert_type in LOWER_OBSERVATION_ALERTS:

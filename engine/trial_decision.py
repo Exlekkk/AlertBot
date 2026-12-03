@@ -1,9 +1,41 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from engine.trend_config import TREND_ENGINE_CONFIG
+
+NY_TZ = ZoneInfo("America/New_York")
+MAIN_STORY_LOCATIONS = {
+    "ifvg_zone",
+    "imbalance_zone",
+    "fibonacci_ote",
+    "poc_zone",
+}
+HUNT_TOKENS = {
+    "long": "sweep_sell_side_reclaim",
+    "short": "sweep_buy_side_reject",
+}
+INVERSION_TOKENS = {
+    "long": "imbalance_inverted_support",
+    "short": "imbalance_inverted_resistance",
+}
+MW_TOKENS = (
+    "m15_supply_reject_m_top",
+    "h1_supply_reject_m_top",
+    "h4_supply_reject_m_top",
+    "m15_demand_reclaim_w_bottom",
+    "h1_demand_reclaim_w_bottom",
+    "h4_demand_reclaim_w_bottom",
+)
+# America/New_York 1H close windows as (start, end] in minutes from midnight.
+NY_WINDOW_MINUTES = (
+    (3 * 60, 4 * 60),
+    (10 * 60, 11 * 60),
+    (14 * 60, 15 * 60),
+)
 
 
 def _f(value: Any, default: float = 0.0) -> float:
@@ -43,12 +75,75 @@ def _append_score(scores: dict[str, float], evidence: dict[str, list[str]], side
     evidence[side].append(f"{reason}:{value:+.2f}")
 
 
+def _score_token_value(reasons: list[str], tokens: tuple[str, ...] | list[str]) -> float:
+    total = 0.0
+    for row in reasons:
+        for tok in tokens:
+            if row.startswith(tok + ":") or row == tok:
+                try:
+                    total += float(row.split(":", 1)[1])
+                except (IndexError, ValueError):
+                    pass
+                break
+    return total
+
+
+def _closed_1h_close_dt(latest: dict[str, Any]) -> datetime | None:
+    """Return the closed 1H bar close time in America/New_York, or None if unknown."""
+    raw_close = latest.get("close_time")
+    raw_open = latest.get("open_time")
+    ts = raw_close
+    added_hour = False
+    if ts in (None, ""):
+        ts = raw_open
+        added_hour = True
+    try:
+        value = int(ts)
+    except (TypeError, ValueError):
+        return None
+    # Ignore bar-index placeholders used by some unit tests.
+    if value < 1_000_000_000:
+        return None
+    if value > 10_000_000_000:
+        seconds = value / 1000.0
+    else:
+        seconds = float(value)
+    dt = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    if added_hour:
+        dt = dt + timedelta(hours=1)
+    return dt.astimezone(NY_TZ)
+
+
+def in_ny_1h_close_window(latest: dict[str, Any]) -> bool:
+    """True when the closed 1H close falls in a configured (start, end] NY window."""
+    dt = _closed_1h_close_dt(latest)
+    if dt is None:
+        return False
+    minutes = dt.hour * 60 + dt.minute + dt.second / 60.0 + dt.microsecond / 60_000_000.0
+    return any(start < minutes <= end for start, end in NY_WINDOW_MINUTES)
+
+
+def main_story_holds(side: str, zone_source: str, reasons: list[str]) -> bool:
+    """Direction is the assessed side; require hunt or usable IFVG/FVG plus a POI location."""
+    if side not in {"long", "short"}:
+        return False
+    location_ok = str(zone_source) in MAIN_STORY_LOCATIONS
+    if not location_ok:
+        return False
+    reason_text = " ".join(reasons)
+    hunt = HUNT_TOKENS[side] in reason_text
+    usable_imbalance = INVERSION_TOKENS[side] in reason_text
+    usable_location = str(zone_source) in {"ifvg_zone", "imbalance_zone"}
+    return hunt or usable_imbalance or usable_location
+
+
 def _box_context(
     close: float,
     range_lock: dict[str, Any],
     ict: dict[str, Any],
 ) -> tuple[bool, float | None, float | None, float | None, str]:
-    # Range box comes from auto_range / range_lock only (ICT coexist deleted).
+    # Box geometry may still be passed by callers; it is not a formal location source.
+    _ = ict
     active = bool(range_lock.get("active", False))
     box_low = _f(range_lock.get("box_low"), float("nan"))
     box_high = _f(range_lock.get("box_high"), float("nan"))
@@ -101,8 +196,7 @@ def build_trial_context(
     scores = {"long": 0.0, "short": 0.0}
     evidence = {"long": [], "short": []}
 
-    # Old ICT Concepts + MSB-OB decision weights/builders are hard-deleted.
-    # Keep OTE (fibonacci) as entry-location only; IFVG / auto_range / sweep /
+    # Keep OTE (fibonacci) as entry-location only; IFVG / sweep /
     # delta_profile / RAR carry structure weight via the evidence bundle below.
     _ = ict  # accepted for API compat; never scored
     ict_structure_event = "none"
@@ -190,27 +284,6 @@ def build_trial_context(
         _append_score(scores, evidence, "short", 0.75, "h4_bear_background")
 
     # --- Candle-approx evidence: prefer scanner evidence_bundle; side-channels are fallback ---
-    auto_range = evidence_bundle.get("auto_range") if isinstance(evidence_bundle.get("auto_range"), dict) else {}
-    if not auto_range:
-        auto_range = range_lock.get("auto_range") if isinstance(range_lock.get("auto_range"), dict) else {}
-    # Auto Range event weight (L 2026-10-25): low-weight weak catalyst / stage
-    # annotation only. Confirmed deviation_* / breakout_* may annotate; never
-    # high-weight drive; pending_break never scores. Box location helpers stay
-    # separate (oscillation-box recognition).
-    AUTO_RANGE_EVENT_WEIGHT = 0.5  # demoted from 1.5
-    last_range_event = auto_range.get("last_event")
-    pending_break = auto_range.get("pending_break")
-    if last_range_event == "deviation_down" and not pending_break:
-        _append_score(scores, evidence, "long", AUTO_RANGE_EVENT_WEIGHT, "range_reclaim_after_break_down")
-    elif last_range_event == "deviation_up" and not pending_break:
-        _append_score(scores, evidence, "short", AUTO_RANGE_EVENT_WEIGHT, "range_reclaim_after_break_up")
-    elif last_range_event == "breakout_up" and not pending_break:
-        _append_score(scores, evidence, "long", AUTO_RANGE_EVENT_WEIGHT, "range_breakout_up_annotation")
-    elif last_range_event == "breakout_down" and not pending_break:
-        _append_score(scores, evidence, "short", AUTO_RANGE_EVENT_WEIGHT, "range_breakout_down_annotation")
-    # pending_break is status-only (exposed on auto_range); never adds direction score.
-    _ = pending_break
-
     # Sweep weight: evidence.sweep only (liq.sweep_hunter is the merge target
     # of sweep_hunter). Legacy liq sellside/buyside +3.5 path hard-deleted.
     sweep_ctx = evidence_bundle.get("sweep") if isinstance(evidence_bundle.get("sweep"), dict) else {}
@@ -274,9 +347,9 @@ def build_trial_context(
             _append_score(scores, evidence, "long", 0.2, _w_tag)
 
     # Dow HH/HL/LH/LL (1H primary): mid-low structure bonus — clearly below
-    # main POI/RAR/Liquidity/IFVG/POC, above Auto Range. Turn breaks may
-    # enter the stack only with Liquidity/IFVG/POC; same-way BOS strengthen-
-    # only. Dow alone must never push score across the formal line.
+    # main POI/RAR/Liquidity/IFVG/POC. Turn breaks may enter the stack only
+    # with Liquidity/IFVG/POC; same-way BOS strengthen-only. Dow alone must
+    # never push score across the formal line.
     structure_dow = evidence_bundle.get("structure_dow") if isinstance(evidence_bundle.get("structure_dow"), dict) else {}
     if structure_dow.get("active_short_evidence") and isinstance(structure_dow.get("break_hl"), dict):
         _append_score(scores, evidence, "short", 0.75, "dow_break_hl")
@@ -294,8 +367,6 @@ def build_trial_context(
     # core_levels remains soft filter-only weight, never structure confluence.
     _confluence_tokens = {
         "long": (
-            "range_reclaim_after_break_down",
-            "range_breakout_up_annotation",
             "sweep_sell_side_reclaim",
             "profile_node_bull",
             "imbalance_inverted_support",
@@ -305,8 +376,6 @@ def build_trial_context(
             "dow_break_lh",
         ),
         "short": (
-            "range_reclaim_after_break_up",
-            "range_breakout_down_annotation",
             "sweep_buy_side_reject",
             "profile_node_bear",
             "imbalance_inverted_resistance",
@@ -321,16 +390,10 @@ def build_trial_context(
         if _hits >= 2:
             _append_score(scores, evidence, _side, 0.75, "evidence_confluence")
 
+    # Oscillation-box location scores and mid-box threshold lifts are removed.
+    # _box_context is retained only for compatibility fields on the context.
     range_active, box_low, box_high, box_ratio, box_position = _box_context(close, range_lock, ict)
-    if range_active and box_position == "lower_edge":
-        _append_score(scores, evidence, "long", 1.5, "range_lower_location")
-        _append_score(scores, evidence, "short", -2.0, "short_at_range_low")
-    elif range_active and box_position == "upper_edge":
-        _append_score(scores, evidence, "short", 1.5, "range_upper_location")
-        _append_score(scores, evidence, "long", -2.0, "long_at_range_high")
-    elif range_active and box_position == "middle":
-        _append_score(scores, evidence, "long", -0.75, "range_middle")
-        _append_score(scores, evidence, "short", -0.75, "range_middle")
+    range_active = False
 
     price_impulse = _f(aux.get("price_impulse"))
     recent = klines_1h[-6:]
@@ -360,11 +423,7 @@ def build_trial_context(
         "box_ratio": box_ratio,
         "box_position": box_position,
         "range_cluster": str(range_lock.get("cluster", "")),
-        "accepted_breakout": str(
-            range_lock.get("accepted_breakout")
-            or auto_range.get("accepted_breakout")
-            or "none"
-        ),
+        "accepted_breakout": str(range_lock.get("accepted_breakout") or "none"),
         "ict_ob_coexist": False,
         "ict_ob_source": "deleted",
         "ict_bullish_active": False,
@@ -381,10 +440,11 @@ def build_trial_context(
         "orderflow_source": str(volume_flow.get("source", "none")),
         "is_true_orderflow": bool(volume_flow.get("is_true_orderflow", False)),
         "chart_framework_active": bool(
-            bool(auto_range) or bool(sweep_ctx) or bool(delta) or bool(imbalance) or bool(volume_flow)
+            bool(sweep_ctx) or bool(delta) or bool(imbalance) or bool(volume_flow)
         ),
         "evidence_bundle_keys": sorted(
-            k for k, v in evidence_bundle.items() if isinstance(v, dict) and v
+            k for k, v in evidence_bundle.items()
+            if k != "auto_range" and isinstance(v, dict) and v
         ),
         # Exposed for formal-short bull-structure hard gate (not scored alone).
         "structure_dow": {
@@ -501,37 +561,14 @@ def assess_trial_candidate(
 
     if risk_distance <= 0:
         hard_blocks.append("invalid_risk_side")
-    if risk_atr > float(cfg.get("max_risk_atr", 2.4)) or risk_pct > float(cfg.get("max_risk_pct", 0.018)):
-        hard_blocks.append("risk_too_wide")
-    if zone_chase_atr > float(cfg.get("max_zone_chase_atr", 1.0)) and (
-        (side == "long" and price_impulse > 0.65) or (side == "short" and price_impulse < -0.65)
-    ):
-        hard_blocks.append("late_chase")
+    # risk_atr, risk_pct, zone_chase_atr, and price_impulse remain
+    # recorded metrics. They are not used to veto a formal alert.
 
     accepted_breakout = str(trial_context.get("accepted_breakout", "none"))
     breakout_matches = (side == "long" and accepted_breakout == "up") or (side == "short" and accepted_breakout == "down")
     box_position = str(trial_context.get("box_position", "unknown"))
-    has_reference_box = trial_context.get("box_low") is not None and trial_context.get("box_high") is not None
-    if has_reference_box and not breakout_matches:
-        if (side == "long" and box_position == "upper_edge") or (side == "short" and box_position == "lower_edge"):
-            hard_blocks.append("wrong_range_edge")
+    reward_risk = None
 
-    if trial_context.get("range_active") and not breakout_matches:
-        box_low = trial_context.get("box_low")
-        box_high = trial_context.get("box_high")
-        if box_low is not None and box_high is not None and risk_distance > 0:
-            reward = max(0.0, _f(box_high) - close) if side == "long" else max(0.0, close - _f(box_low))
-            reward_risk = reward / risk_distance
-            if reward_risk < float(cfg.get("min_range_reward_risk", 0.8)):
-                hard_blocks.append("poor_range_reward_risk")
-        else:
-            reward_risk = None
-    else:
-        reward_risk = None
-
-    # Auto Range confirmed breakout no longer sole-drives matching_fresh_event
-    # (L: forbid high-weight / naked chase from Auto Range). accepted_breakout
-    # still used for range-edge hard-block exemptions above.
     # Liquidity sweep is evidence-only: it does not unlock formal by itself
     # and is not a matching_fresh_event exemption.
     matching_fresh_event = False
@@ -546,8 +583,6 @@ def assess_trial_candidate(
         for token in (
             # Sweep tags stay scored at 2.0 but are excluded from catalyst
             # alignment so a liquidity event cannot alone raise formal.
-            "range_reclaim_after_break_down" if side == "long" else "range_reclaim_after_break_up",
-            "range_breakout_up_annotation" if side == "long" else "range_breakout_down_annotation",
             "imbalance_inverted_support" if side == "long" else "imbalance_inverted_resistance",
             "profile_node_bull" if side == "long" else "profile_node_bear",
             "evidence_confluence",
@@ -571,8 +606,6 @@ def assess_trial_candidate(
             "sell_absorption_proxy" if side == "long" else "buy_absorption_proxy",
         )
     )
-    # Gate: directional catalyst needs evidence/RAR/volume/OTE-IFVG reaction —
-    # not deleted ICT/MSB proximity and not core_levels soft filter alone.
     auxiliary_reversal = (
         structure_aligned and (rar_aligned or evidence_aux_aligned)
     ) or (
@@ -586,47 +619,48 @@ def assess_trial_candidate(
         "ifvg_zone",
         "imbalance_zone",
         "fibonacci_ote",
+        "poc_zone",
     }
     poi_catalyst = bool(poi_reaction and (rar_aligned or momentum_aligned or evidence_aux_aligned))
-    # RAR (or momentum) plus a non-empty evidence bundle is enough — replaces
-    # deleted ICT-proximity catalyst without letting empty-evidence mass-fire.
+    # RAR / volume / momentum still score at original weights, but cannot open
+    # formal unless a main story already holds.
     evidence_rar_catalyst = bool(
         evidence_keys
         and (rar_aligned or momentum_aligned)
-        and any(k in evidence_keys for k in ("ifvg", "sweep", "auto_range", "delta_profile"))
+        and any(k in evidence_keys for k in ("ifvg", "sweep", "delta_profile"))
     )
-    directional_catalyst = bool(
-        matching_fresh_event
-        or fresh_structure_matches
-        or volume_catalyst
-        or auxiliary_reversal
-        or poi_catalyst
-        or evidence_rar_catalyst
-    )
+    story_holds = main_story_holds(side, zone_source, reasons)
+    if story_holds and in_ny_1h_close_window(latest):
+        window_weight = float(cfg.get("window_base_score", 2.5))
+        score += window_weight
+        reasons.append(f"ny_1h_close_window:{window_weight:+.2f}")
+        reason_text = " ".join(reasons)
+        direction_advantage = score - opposite_score
+    # volume_catalyst / evidence_rar_catalyst / auxiliary_reversal / poi_catalyst
+    # still describe supporting paths, but they cannot open formal without a
+    # main story. The main story itself is a sufficient directional catalyst.
+    _ = (volume_catalyst, auxiliary_reversal, poi_catalyst, evidence_rar_catalyst, matching_fresh_event, fresh_structure_matches)
+    directional_catalyst = bool(story_holds)
     # The pending-confirmation engine separately requires a real post-trial
     # push out of the parent zone.  That push is new directional information;
-    # demanding another sweep/MSS on the same candle would silently disable
-    # otherwise valid secondary confirmations.
+    # demanding another hunt or imbalance on the same candle would silently
+    # disable otherwise valid secondary confirmations.
     effective_directional_catalyst = bool(directional_catalyst or secondary_confirmation)
     recent_extension_atr = _f(
         trial_context.get("long_extension_atr") if side == "long" else trial_context.get("short_extension_atr")
     )
-    if (
-        recent_extension_atr > float(cfg.get("max_recent_extension_atr", 2.3))
-        and zone_chase_atr > 0.20
-        and not matching_fresh_event
-    ):
-        hard_blocks.append("missed_early_window")
+    # recent_extension_atr remains a recorded metric and is not used to
+    # veto a formal alert.
     # Formal alerts require a directional catalyst when the candle-evidence
     # framework is active. Evidence-empty / weak bars cannot pass on OTE soft
     # location alone (formal_without_directional_catalyst).
     if trial_context.get("chart_framework_active") and not effective_directional_catalyst:
         hard_blocks.append("formal_without_directional_catalyst")
-    # Empty evidence bundle cannot mass-fire on soft location alone; require a
-    # directional catalyst (sweep/IFVG/OTE+RAR/volume). Deleted ICT/MSB scores
-    # no longer satisfy this gate.
+    # Empty evidence bundle cannot mass-fire on soft location alone.
     if not evidence_keys and not effective_directional_catalyst:
         hard_blocks.append("formal_without_evidence")
+    if not story_holds and not secondary_confirmation:
+        hard_blocks.append("formal_without_main_story")
 
     # M-top / W-bottom (15m/1H/4H) are verification-layer only — no opposite-margin relaxation.
     opposite_margin = float(cfg.get("opposite_conflict_margin", 2.5))
@@ -634,19 +668,23 @@ def assess_trial_candidate(
         hard_blocks.append("opposite_structure_dominates")
     current_formal_side = "lower" if side == "long" else "upper"
     previous_formal_side = str(observation_state.get("last_formal_side", ""))
-    current_box_low = trial_context.get("box_low")
-    current_box_high = trial_context.get("box_high")
+    current_source = str(zone_source)
+    previous_source = str(observation_state.get("last_formal_zone_source") or "")
+    current_box_low, current_box_high = zone_low, zone_high
     previous_box_low = observation_state.get("last_formal_box_low")
     previous_box_high = observation_state.get("last_formal_box_high")
     same_box = False
-    if None not in {current_box_low, current_box_high, previous_box_low, previous_box_high}:
+    location_family = MAIN_STORY_LOCATIONS
+    if (
+        current_source in location_family
+        and previous_source in location_family
+        and None not in {current_box_low, current_box_high, previous_box_low, previous_box_high}
+    ):
         current_low, current_high = _f(current_box_low), _f(current_box_high)
         previous_low, previous_high = _f(previous_box_low), _f(previous_box_high)
         overlap = max(0.0, min(current_high, previous_high) - max(current_low, previous_low))
         minimum_width = max(min(current_high - current_low, previous_high - previous_low), 1e-9)
         same_box = overlap / minimum_width >= 0.60
-    elif observation_state.get("last_formal_range_cluster"):
-        same_box = observation_state.get("last_formal_range_cluster") == trial_context.get("range_cluster")
     bars_since_flip = _bars_between(int(current_bar), observation_state.get("last_formal_open_time")) if current_bar is not None else None
     new_event_now = bool(
         breakout_matches
@@ -677,8 +715,6 @@ def assess_trial_candidate(
         hard_blocks.append("same_box_opposite_flip_without_new_information")
 
     minimum = float(cfg.get("formal_min_score", 7.0))
-    if trial_context.get("range_active") and box_position == "middle" and not breakout_matches:
-        minimum = float(cfg.get("range_mid_min_score", 10.0))
 
     # Dow mid-low only: strip Dow tags and re-check — Dow alone cannot cross formal.
     _dow_tokens = (
@@ -718,6 +754,12 @@ def assess_trial_candidate(
         # formal_min — non-Dow score must already clear the line.
         elif _score_wo_dow < minimum <= score:
             hard_blocks.append("dow_alone_cannot_cross_formal")
+
+    # M-top / W-bottom stay at 0.2 and cannot be the last increment over formal_min.
+    if any(tok in reason_text for tok in MW_TOKENS):
+        score_wo_mw = score - _score_token_value(reasons, MW_TOKENS)
+        if score_wo_mw < minimum <= score:
+            hard_blocks.append("mw_cannot_be_last_increment_over_formal")
 
     # Hard gate (L 2026-11-05 / user nod): 1h Dow bullish OR core_levels
     # lean=bull → forbid formal short. Kills A2/A3 against-structure shorts.
@@ -765,4 +807,5 @@ def assess_trial_candidate(
         "box_position": box_position,
         "ict_ob_coexist": bool(trial_context.get("ict_ob_coexist", False)),
         "directional_catalyst": effective_directional_catalyst,
+        "main_story": story_holds,
     }

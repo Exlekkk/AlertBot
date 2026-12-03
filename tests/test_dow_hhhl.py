@@ -2,8 +2,8 @@
 
 L locks: 1H fractal L/R=2 primary; 15m aux only; break HL→short / LH→long
 evidence with Liquidity/IFVG/POC stack; same-way BOS strengthen-only; weight
-RAR/Liq/IFVG/POC > Dow > AR; Dow alone cannot cross formal_min. No wedges /
-#36–41 / key_zones rewrite. AR weight untouched.
+RAR/Liq/IFVG/POC > Dow; Dow alone cannot cross formal_min. No wedges /
+#36–41 / key_zones rewrite.
 """
 from __future__ import annotations
 
@@ -147,7 +147,6 @@ def _evidence(side: str, dow: dict | None):
             "start_bar": 5,
         }
     evidence = {
-        "auto_range": {"state": "none", "high": None, "low": None},
         "ifvg": {"nearest_active": zone, "zones": [zone], "approx": True, "timeframe": "1h"},
         "sweep": {},
         "delta_profile": {},
@@ -241,7 +240,6 @@ class TestDowTrialWiring(unittest.TestCase):
         k = _bos_up_intact()
         dow = build_dow_structure_context(k)
         evidence = {
-            "auto_range": {"state": "none"},
             "ifvg": {},
             "sweep": {},
             "delta_profile": {},
@@ -300,10 +298,11 @@ class TestDowTrialWiring(unittest.TestCase):
         else:
             self.assertFalse(assessment["allow_formal"])
 
-    def test_ar_weight_unchanged(self):
+    def test_oscillation_box_weights_are_gone(self):
         src = inspect.getsource(build_trial_context)
-        self.assertIn("AUTO_RANGE_EVENT_WEIGHT = 0.5", src)
-        self.assertNotIn("AUTO_RANGE_EVENT_WEIGHT = 1.5", src)
+        self.assertNotIn("AUTO_RANGE_EVENT_WEIGHT", src)
+        self.assertNotIn("range_reclaim_after_break_down", src)
+        self.assertNotIn("range_lower_location", src)
 
 
 if __name__ == "__main__":

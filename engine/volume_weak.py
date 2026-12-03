@@ -15,6 +15,7 @@ import os
 from typing import Any
 
 from config import env_amst_then_smct
+from engine.volume_evidence import attach_volume_evidence, build_isolated_volume_evidence
 from engine.x_signals import MIN_15M_ABNORMAL_VOLUME, MIN_1H_ABNORMAL_VOLUME
 
 # L-locked frequency (2026-10-25): prefer miss over false positive.
@@ -80,8 +81,18 @@ def evaluate_forming_volume_weak(
         "family": "volume_weak",
         "formal_1h_isolated": True,
     }
+
+    def _with_evidence(payload: dict[str, Any], bar_15m=None, bar_1h=None) -> dict[str, Any]:
+        evidence = build_isolated_volume_evidence(
+            bar_15m=bar_15m,
+            bar_1h=bar_1h,
+            close_status_15m="forming" if bar_15m is not None else "unknown",
+            close_status_1h="forming" if bar_1h is not None else "unknown",
+        )
+        return attach_volume_evidence(payload, evidence)
+
     if len(klines_15m_including_forming) < 3:
-        return base
+        return _with_evidence(base)
 
     k15 = klines_15m_including_forming[-1]
     k1h = None
@@ -101,7 +112,7 @@ def evaluate_forming_volume_weak(
         base["volume_ratio_15m"] = round(ratio_15m, 3)
         base["volume_1h"] = vol_1h
         base["volume_ratio_1h"] = round(ratio_1h, 3)
-        return base
+        return _with_evidence(base, k15, k1h)
 
     open_px = _float(k15.get("open"))
     close_px = _float(k15.get("close"))
@@ -115,29 +126,33 @@ def evaluate_forming_volume_weak(
         base["reason"] = "flat_forming_body"
         base["volume_15m"] = vol_15m
         base["volume_ratio_15m"] = round(ratio_15m, 3)
-        return base
+        return _with_evidence(base, k15, k1h)
 
     open_time = int(k15.get("open_time") or 0)
-    return {
-        "symbol": symbol,
-        "should_alert": True,
-        "reason": "forming_abnormal_volume",
-        "forming": True,
-        "family": "volume_weak",
-        "formal_1h_isolated": True,
-        "signal": signal,
-        "direction": side,
-        "side": side,
-        "price": close_px,
-        "open_time": open_time,
-        "volume_15m": vol_15m,
-        "volume_ratio_15m": round(ratio_15m, 3),
-        "volume_1h": vol_1h,
-        "volume_ratio_1h": round(ratio_1h, 3),
-        "recommended_cooldown_bars": DEFAULT_COOLDOWN_BARS_15M,
-        "opposite_cooldown_bars": DEFAULT_OPPOSITE_COOLDOWN_BARS,
-        "tg_enabled": abnormal_volume_weak_enabled(),
-    }
+    return _with_evidence(
+        {
+            "symbol": symbol,
+            "should_alert": True,
+            "reason": "forming_abnormal_volume",
+            "forming": True,
+            "family": "volume_weak",
+            "formal_1h_isolated": True,
+            "signal": signal,
+            "direction": side,
+            "side": side,
+            "price": close_px,
+            "open_time": open_time,
+            "volume_15m": vol_15m,
+            "volume_ratio_15m": round(ratio_15m, 3),
+            "volume_1h": vol_1h,
+            "volume_ratio_1h": round(ratio_1h, 3),
+            "recommended_cooldown_bars": DEFAULT_COOLDOWN_BARS_15M,
+            "opposite_cooldown_bars": DEFAULT_OPPOSITE_COOLDOWN_BARS,
+            "tg_enabled": abnormal_volume_weak_enabled(),
+        },
+        k15,
+        k1h,
+    )
 
 
 def format_volume_weak_log(decision: dict[str, Any]) -> str:
