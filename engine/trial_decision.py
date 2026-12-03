@@ -561,12 +561,8 @@ def assess_trial_candidate(
 
     if risk_distance <= 0:
         hard_blocks.append("invalid_risk_side")
-    if risk_atr > float(cfg.get("max_risk_atr", 2.4)) or risk_pct > float(cfg.get("max_risk_pct", 0.018)):
-        hard_blocks.append("risk_too_wide")
-    if zone_chase_atr > float(cfg.get("max_zone_chase_atr", 1.0)) and (
-        (side == "long" and price_impulse > 0.65) or (side == "short" and price_impulse < -0.65)
-    ):
-        hard_blocks.append("late_chase")
+    # risk_atr, risk_pct, zone_chase_atr, and price_impulse remain
+    # recorded metrics. They are not used to veto a formal alert.
 
     accepted_breakout = str(trial_context.get("accepted_breakout", "none"))
     breakout_matches = (side == "long" and accepted_breakout == "up") or (side == "short" and accepted_breakout == "down")
@@ -653,12 +649,8 @@ def assess_trial_candidate(
     recent_extension_atr = _f(
         trial_context.get("long_extension_atr") if side == "long" else trial_context.get("short_extension_atr")
     )
-    if (
-        recent_extension_atr > float(cfg.get("max_recent_extension_atr", 2.3))
-        and zone_chase_atr > 0.20
-        and not matching_fresh_event
-    ):
-        hard_blocks.append("missed_early_window")
+    # recent_extension_atr remains a recorded metric and is not used to
+    # veto a formal alert.
     # Formal alerts require a directional catalyst when the candle-evidence
     # framework is active. Evidence-empty / weak bars cannot pass on OTE soft
     # location alone (formal_without_directional_catalyst).
