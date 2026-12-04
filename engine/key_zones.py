@@ -562,6 +562,8 @@ def _select_zone(
     ict: dict[str, Any] | None = None,
     vp: dict[str, Any] | None = None,
     evidence_bundle: dict[str, Any] | None = None,
+    *,
+    no_touch_debug: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     cfg = TREND_ENGINE_CONFIG["key_zone"]
     latest = klines_1h[-1]
@@ -727,6 +729,25 @@ def _select_zone(
         return _best_zone(_prefer_poi(lower_hits), close, "lower")
     if upper_hits:
         return _best_zone(_prefer_poi(upper_hits), close, "upper")
+    if no_touch_debug is not None:
+        no_touch_debug.update({
+            "bar_close_time": latest.get("close_time"),
+            "bar_high": float(latest.get("high", close)),
+            "bar_low": float(latest.get("low", close)),
+            "previous_close": prev_close,
+            "touch_padding": round(pad, 4),
+            "considered_zones": [
+                {
+                    "side": z["side"],
+                    "source": z["source"],
+                    "low": z["zone"][0],
+                    "high": z["zone"][1],
+                    "interaction": z["interaction"],
+                }
+                for z in zones
+            ],
+            "poc_level": float(poc) if poc is not None else None,
+        })
     return {}
 
 
@@ -833,7 +854,11 @@ def decide_key_zone_observation(
             range_lock,
         )
 
-    selected = _select_zone(klines_1h, liq, msb, ict=ict, vp=vp, evidence_bundle=evidence_bundle)
+    no_touch_debug: dict[str, Any] = {}
+    selected = _select_zone(
+        klines_1h, liq, msb, ict=ict, vp=vp, evidence_bundle=evidence_bundle,
+        no_touch_debug=no_touch_debug,
+    )
     if not selected:
         update = dict(observation_state)
         update.update({
@@ -866,6 +891,7 @@ def decide_key_zone_observation(
             "invalid_level": close,
             "should_alert": False,
             "suppress_reason": "no_key_zone_touch",
+            "zone_touch_debug": no_touch_debug,
             "state_version": "NO_TOUCH",
             "momentum_desc": str(aux.get("momentum_desc", "动能 一般")),
             "temperature_desc": str(aux.get("temperature_desc", "热度 中性")),

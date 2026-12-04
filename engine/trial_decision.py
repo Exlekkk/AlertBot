@@ -446,7 +446,10 @@ def build_trial_context(
             k for k, v in evidence_bundle.items()
             if k != "auto_range" and isinstance(v, dict) and v
         ),
-        # Exposed for formal-short bull-structure hard gate (not scored alone).
+        # Closed higher-timeframe context used by the initial long guard.
+        "h4_direction": htf_ctx.get("h4_direction"),
+        "h4_raw_direction": htf_ctx.get("h4_raw_direction"),
+        # Structure evidence for formal trial eligibility.
         "structure_dow": {
             "trend": structure_dow.get("trend"),
             "active_long_evidence": bool(structure_dow.get("active_long_evidence")),
@@ -561,12 +564,8 @@ def assess_trial_candidate(
 
     if risk_distance <= 0:
         hard_blocks.append("invalid_risk_side")
-    if risk_atr > float(cfg.get("max_risk_atr", 2.4)) or risk_pct > float(cfg.get("max_risk_pct", 0.018)):
-        hard_blocks.append("risk_too_wide")
-    if zone_chase_atr > float(cfg.get("max_zone_chase_atr", 1.0)) and (
-        (side == "long" and price_impulse > 0.65) or (side == "short" and price_impulse < -0.65)
-    ):
-        hard_blocks.append("late_chase")
+    # risk_atr, risk_pct, zone_chase_atr, and price_impulse remain
+    # recorded metrics. They are not used to veto a formal alert.
 
     accepted_breakout = str(trial_context.get("accepted_breakout", "none"))
     breakout_matches = (side == "long" and accepted_breakout == "up") or (side == "short" and accepted_breakout == "down")
@@ -653,12 +652,8 @@ def assess_trial_candidate(
     recent_extension_atr = _f(
         trial_context.get("long_extension_atr") if side == "long" else trial_context.get("short_extension_atr")
     )
-    if (
-        recent_extension_atr > float(cfg.get("max_recent_extension_atr", 2.3))
-        and zone_chase_atr > 0.20
-        and not matching_fresh_event
-    ):
-        hard_blocks.append("missed_early_window")
+    # recent_extension_atr remains a recorded metric and is not used to
+    # veto a formal alert.
     # Formal alerts require a directional catalyst when the candle-evidence
     # framework is active. Evidence-empty / weak bars cannot pass on OTE soft
     # location alone (formal_without_directional_catalyst).
@@ -772,9 +767,10 @@ def assess_trial_candidate(
     # Hard gate (L 2026-11-05 / user nod): 1h Dow bullish OR core_levels
     # lean=bull → forbid formal short. Kills A2/A3 against-structure shorts.
     # A1 same-way short (Dow break HL / active_short_evidence, lean≠bull) passes.
-    # No long-side mirror in this knife.
+    _dow_ctx = trial_context.get("structure_dow")
+    if not isinstance(_dow_ctx, dict):
+        _dow_ctx = {}
     if side == "short":
-        _dow_ctx = trial_context.get("structure_dow") if isinstance(trial_context.get("structure_dow"), dict) else {}
         _lean = str(trial_context.get("core_levels_lean") or "neutral").lower()
         _dow_bull = bool(_dow_ctx.get("active_long_evidence")) or str(_dow_ctx.get("trend") or "") == "up"
         # Break-HL short evidence means Dow is not "偏多" for this gate.
@@ -782,6 +778,20 @@ def assess_trial_candidate(
             _dow_bull = False
         if _dow_bull or _lean == "bull":
             hard_blocks.append("formal_short_blocked_by_bull_structure")
+    elif not secondary_confirmation:
+        # A local reclaim is not sufficient against corroborated bearish
+        # structure. A range label alone is not bearish; require its raw lean.
+        h4 = trial_context.get("h4_direction")
+        bearish_h4 = h4 == "bear" or (
+            h4 == "range" and trial_context.get("h4_raw_direction") == "bear"
+        )
+        if (
+            bearish_h4
+            and _dow_ctx.get("trend") == "down"
+            and _dow_ctx.get("active_short_evidence")
+            and not _dow_ctx.get("active_long_evidence")
+        ):
+            hard_blocks.append("formal_long_blocked_by_bear_structure")
 
     allow_formal = (
         not hard_blocks

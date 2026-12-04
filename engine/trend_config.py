@@ -215,9 +215,8 @@ TREND_ENGINE_CONFIG = {
     },
     "trial_decision": {
         # Formal 1H trial alerts use weighted evidence.  No individual
-        # auxiliary indicator is required; hard blocks are reserved for poor
-        # location, invalid risk, stale/chased entries, or a clear opposite
-        # structure advantage.
+        # auxiliary indicator is required. Risk distance and amplitude are
+        # recorded metrics only and do not veto formal alerts.
         "formal_min_score": 7.0,
         "window_base_score": 2.5,
         "early_trial_min_score": 8.0,

@@ -12,3 +12,4 @@ date_cst,pr,tip,rollback,summary_en,note_cn
 2026-11-30,51,e1a687629015dadfa0e2c547120215e17652b08e,8e3dbead13eebe32731984bcaa3d77f6fcdb31cf,feat: remove box scoring; add main-story gate and NY window,删除震荡箱打分/区位/硬闸；主故事门+纽约1H窗口基础分；基线a9075d7；rollback金锚#35 8e3dbea；tip-detach不上机
 2026-11-30,52,969c0a27a853d9f37d9555a18174f17f6746f76c,8e3dbead13eebe32731984bcaa3d77f6fcdb31cf,feat: isolated volume evidence and sidecar time tags,量能证据分周期标注+层级核查+旁路时间标签；基线113a91ad/#51；rollback金锚#35 8e3dbea；tip-detach不上机
 2026-11-30,53,da4c3b23b640382d777ee5aa8a7e6bedc533fa49,8e3dbead13eebe32731984bcaa3d77f6fcdb31cf,feat: as-of lookups on history replay citations,历史回放按当时取值拦截跨周期前视；基线11bd1828/#52；rollback金锚#35 8e3dbea；tip-detach不上机
+2026-12-03,54,2c515a6465e031945342dfc54096dd7d99de9552,8e3dbead13eebe32731984bcaa3d77f6fcdb31cf,feat: remove width/chase silence gates; add forming large-move observation,去掉三道宽度/追价静默硬门；新增未收盘大波动观察；基线85b0922/#53；rollback金锚#35 8e3dbea；tip-detach不上机

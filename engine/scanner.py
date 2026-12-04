@@ -31,8 +31,9 @@ from engine.m15_w_bottom import (
 from engine.trend_matrix import build_trend_matrix_proxy
 from engine.volume_profile import build_volume_profile_context
 from engine.trend_messages import format_trend_message, should_send_alert_copy
+from engine.large_move_observe import evaluate_forming_large_move
 from engine.trend_segments import decide_trend_segment
-from engine.trend_snapshot import load_observation_state, load_trend_state, make_snapshot_key, save_observation_state, save_trend_state
+from engine.trend_snapshot import load_large_move_state, load_observation_state, load_trend_state, make_snapshot_key, save_large_move_state, save_observation_state, save_trend_state
 from services.logger import get_logger
 from services.telegram import TelegramSendError, send_telegram_message
 
@@ -344,8 +345,10 @@ class AMSTScanner:
                     )
                     if observation.get("observation_update") is not None and not observation.get("should_alert"):
                         save_observation_state(self.symbol, "1h", observation["observation_update"])
+                    # Publish the key-zone decision even when it does not alert,
+                    # so suppress reasons stay on the logged payload.
+                    decision = observation
                     if observation.get("should_alert"):
-                        decision = observation
                         observation_selected = True
                 except Exception as obs_exc:
                     self.logger.warning("key_zone_observation_failed symbol=%s error=%s", self.symbol, obs_exc)
@@ -394,7 +397,33 @@ class AMSTScanner:
                     except TelegramSendError:
                         pass
 
-            summary = {"decision": decision, "sent": sent}
+            large_move = None
+            try:
+                raw_1h = self.market_data.get_klines(self.symbol, interval="1h", limit=KLINE_LIMIT)
+                lm_state = load_large_move_state(self.symbol, "1h")
+                large_move = evaluate_forming_large_move(self.symbol, raw_1h, state=lm_state)
+                if large_move.get("state_update") is not None and not large_move.get("should_alert"):
+                    save_large_move_state(self.symbol, "1h", large_move["state_update"])
+                if large_move.get("should_alert"):
+                    large_move["signature"] = make_snapshot_key(large_move)
+                    if self.state_store.should_send(large_move) and should_send_alert_copy(large_move):
+                        msg = format_trend_message(large_move)
+                        try:
+                            send_telegram_message(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, msg)
+                            self.state_store.mark_sent(large_move)
+                            self.runtime_state.mark_sent_signal(large_move)
+                            if large_move.get("state_update") is not None:
+                                save_large_move_state(self.symbol, "1h", large_move["state_update"])
+                            sent += 1
+                        except TelegramSendError:
+                            pass
+                    elif large_move.get("state_update") is not None:
+                        save_large_move_state(self.symbol, "1h", large_move["state_update"])
+                        self.state_store.mark_sent(large_move)
+            except Exception as move_exc:
+                self.logger.warning("large_move_observe_failed symbol=%s error=%s", self.symbol, move_exc)
+
+            summary = {"decision": decision, "sent": sent, "large_move": large_move}
             self.runtime_state.mark_scan(ok=True, symbol=self.symbol, summary=summary)
             return {"ok": True, "symbol": self.symbol, "sent": sent, "summary": summary}
         except Exception as exc:
