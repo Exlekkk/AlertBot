@@ -579,20 +579,11 @@ def _select_zone(
     vp = vp or {}
     evidence_bundle = evidence_bundle if isinstance(evidence_bundle, dict) else {}
 
-    # Structural context without ICT/MSB: OTE, IFVG, volume-profile POIs, or sweep.
+    # An unfilled gap remains visible for observation, but is not an inverted POI.
     fibonacci = msb.get("fibonacci", {}) if isinstance(msb.get("fibonacci"), dict) else {}
     ifvg = evidence_bundle.get("ifvg") if isinstance(evidence_bundle.get("ifvg"), dict) else {}
-    has_ote = bool(fibonacci.get("ote_zone") and fibonacci.get("trend") in {"bull", "bear"})
-    has_ifvg = bool(
-        ifvg.get("nearest_active")
-        and not (ifvg.get("nearest_active") or {}).get("invalidated", False)
-    )
-    # Old VP pivots / fvg_profile must NOT open observation windows.
-    # Structural context = OTE or IFVG only (evidence sweep is scored elsewhere).
-    has_structural_context = has_ote or has_ifvg
-
     nearest_ifvg = ifvg.get("nearest_active") if isinstance(ifvg.get("nearest_active"), dict) else None
-    if nearest_ifvg and not nearest_ifvg.get("invalidated"):
+    if nearest_ifvg and not nearest_ifvg.get("invalidated") and not nearest_ifvg.get("mitigated"):
         top = nearest_ifvg.get("top")
         bottom = nearest_ifvg.get("bottom")
         if top is not None and bottom is not None:
@@ -600,7 +591,7 @@ def _select_zone(
             # direction 1 (bullish origin) inverted → resistance / upper;
             # direction -1 inverted → support / lower. Non-inverted keeps origin side.
             direction = int(nearest_ifvg.get("direction") or 0)
-            inverted = bool(nearest_ifvg.get("inverted"))
+            inverted = nearest_ifvg.get("inverted") is True and direction in {-1, 1}
             if inverted:
                 side = "upper" if direction == 1 else "lower"
             else:
@@ -609,7 +600,7 @@ def _select_zone(
             zones.append(
                 {
                     "side": side,
-                    "source": "ifvg_zone",
+                    "source": "ifvg_zone" if inverted else "fvg_zone",
                     "zone": zone,
                     "full_zone": full_zone,
                     "interaction": _zone_relation(latest, zone, pad),
@@ -629,19 +620,17 @@ def _select_zone(
             }
         )
 
-    # Residual shell field only: MSB builder is deleted, but callers/tests may still
-    # pass active_fvg_zone on the msb dict. Map to ifvg_zone so observation keeps a
-    # POI without resurrecting MSB scoring weights.
-    if not has_ifvg and msb.get("active_fvg_zone"):
+    # Legacy active_fvg_zone carries no proof of inversion.
+    if not nearest_ifvg and msb.get("active_fvg_zone"):
         zone = _ordered_zone(tuple(msb["active_fvg_zone"]))
         direction = str(msb.get("active_fvg_direction", "none"))
-        relation = _zone_relation(latest, zone, pad)
-        if direction == "bull":
-            zones.append({"side": "lower", "source": "ifvg_zone", "zone": zone, "interaction": relation})
-            has_structural_context = True
-        elif direction == "bear":
-            zones.append({"side": "upper", "source": "ifvg_zone", "zone": zone, "interaction": relation})
-            has_structural_context = True
+        if direction in {"bull", "bear"}:
+            zones.append({
+                "side": "lower" if direction == "bull" else "upper",
+                "source": "fvg_zone",
+                "zone": zone,
+                "interaction": _zone_relation(latest, zone, pad),
+            })
 
     # Old VP fvg_profile / high_volume_pivots zones removed from observation.
     # Oscillation-box edge locations are no longer observation sources.
@@ -677,7 +666,6 @@ def _select_zone(
                     "interaction": relation if relation != "none" else _zone_relation(latest, poc_zone, pad),
                 }
             )
-    _ = has_structural_context
 
     lower_hits = [
         dict(z, interaction=z.get("interaction") or _zone_relation(latest, z["zone"], pad))
@@ -690,45 +678,33 @@ def _select_zone(
         if z["side"] == "upper" and _touches_upper_zone(latest, prev_close, z["zone"], pad)
     ]
 
-    # Directional override:
-    # - strong red candle that touched an upper area should be treated as
-    #   upper-zone rejection, not a neutral "upper test".
-    # - strong green candle that touched a lower area should be treated as
-    #   lower-zone reclaim, not a neutral "lower test".
+    # Resolve location eligibility before candle color. A raw gap on either
+    # side must not displace an independently touched OTE, POC or inversion.
+    if any(z["source"] != "fvg_zone" for z in lower_hits + upper_hits):
+        lower_hits = [z for z in lower_hits if z["source"] != "fvg_zone"]
+        upper_hits = [z for z in upper_hits if z["source"] != "fvg_zone"]
+
     is_red = close < open_
     is_green = close > open_
-
-    def _prefer_poi(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        poi = [
-            z
-            for z in hits
-            if z.get("source")
-            in {
-                "ifvg_zone",
-                "fibonacci_ote",
-                "poc_zone",
-            }
-        ]
-        return poi or hits
 
     # If a bearish candle actually reaches a lower area, prefer the pullback /
     # support-test description over "upper-zone rejection".
     if is_red and lower_hits:
-        return _best_zone(_prefer_poi(lower_hits), close, "lower")
+        return _best_zone(lower_hits, close, "lower")
     if is_green and upper_hits:
-        return _best_zone(_prefer_poi(upper_hits), close, "upper")
+        return _best_zone(upper_hits, close, "upper")
 
     rejected_upper = [z for z in upper_hits if z.get("interaction") == "rejected_below"]
     reclaimed_lower = [z for z in lower_hits if z.get("interaction") == "reclaimed_above"]
     if is_red and rejected_upper:
-        return _best_zone(_prefer_poi(rejected_upper), close, "upper")
+        return _best_zone(rejected_upper, close, "upper")
     if is_green and reclaimed_lower:
-        return _best_zone(_prefer_poi(reclaimed_lower), close, "lower")
+        return _best_zone(reclaimed_lower, close, "lower")
 
     if lower_hits:
-        return _best_zone(_prefer_poi(lower_hits), close, "lower")
+        return _best_zone(lower_hits, close, "lower")
     if upper_hits:
-        return _best_zone(_prefer_poi(upper_hits), close, "upper")
+        return _best_zone(upper_hits, close, "upper")
     if no_touch_debug is not None:
         no_touch_debug.update({
             "bar_close_time": latest.get("close_time"),

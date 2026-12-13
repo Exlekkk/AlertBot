@@ -6,15 +6,15 @@ from unittest.mock import Mock, patch
 
 
 def _ifvg_evidence(zone, *, bull: bool = True) -> dict:
-    """Build evidence.ifvg for tests after MSB/ICT hard-delete."""
+    """Support comes from an inverted bearish gap, resistance from a bullish gap."""
     low, high = min(zone), max(zone)
     return {
         "ifvg": {
             "nearest_active": {
                 "top": high,
                 "bottom": low,
-                "direction": 1 if bull else -1,
-                "inverted": False,
+                "direction": -1 if bull else 1,
+                "inverted": True,
                 "invalidated": False,
             },
             "zones": [],
@@ -595,7 +595,8 @@ class KeyZoneObservationTests(unittest.TestCase):
         self.assertTrue(decision["should_alert"])
         self.assertEqual(decision["alert_type"], "FAST_PULLBACK_OBSERVE")
         self.assertEqual(decision["direction"], "long")
-        self.assertEqual(decision["zone_source"], "ifvg_zone")
+        self.assertEqual(decision["zone_source"], "fvg_zone")
+        self.assertFalse(decision["observation_update"].get("pending_confirm"))
 
     def test_key_zone_cooldown_suppresses_only_unchanged_inside_zone(self):
         decide, klines, htf, liq, msb, matrix, aux = self._pullback_inputs()
@@ -901,6 +902,7 @@ class KeyZoneObservationTests(unittest.TestCase):
             msb,
             {},
             {"momentum_desc": "动能 偏强", "temperature_desc": "热度 中性", "price": 10140},
+            evidence_bundle=_ifvg_evidence((9950, 10020)),
             observation_state={"inside_zone": False},
         )
 
@@ -942,6 +944,7 @@ class KeyZoneObservationTests(unittest.TestCase):
             msb,
             {},
             {"momentum_desc": "动能 偏强", "temperature_desc": "热度 中性", "price": 10140},
+            evidence_bundle=_ifvg_evidence((9950, 10020)),
             observation_state={"inside_zone": False},
         )
         msg = format_trend_message(decision)

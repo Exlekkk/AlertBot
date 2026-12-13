@@ -30,6 +30,19 @@ MW_TOKENS = (
     "h1_demand_reclaim_w_bottom",
     "h4_demand_reclaim_w_bottom",
 )
+DOW_TOKENS = ("dow_break_hl", "dow_break_lh", "dow_bos_same_way_up", "dow_bos_same_way_down")
+CONFLUENCE_TOKENS = {
+    "long": {
+        HUNT_TOKENS["long"], "profile_node_bull", INVERSION_TOKENS["long"],
+        "m15_demand_reclaim_w_bottom", "h1_demand_reclaim_w_bottom",
+        "h4_demand_reclaim_w_bottom", "dow_break_lh",
+    },
+    "short": {
+        HUNT_TOKENS["short"], "profile_node_bear", INVERSION_TOKENS["short"],
+        "m15_supply_reject_m_top", "h1_supply_reject_m_top",
+        "h4_supply_reject_m_top", "dow_break_hl",
+    },
+}
 # America/New_York 1H close windows as (start, end] in minutes from midnight.
 NY_WINDOW_MINUTES = (
     (3 * 60, 4 * 60),
@@ -75,17 +88,20 @@ def _append_score(scores: dict[str, float], evidence: dict[str, list[str]], side
     evidence[side].append(f"{reason}:{value:+.2f}")
 
 
-def _score_token_value(reasons: list[str], tokens: tuple[str, ...] | list[str]) -> float:
-    total = 0.0
+def _has_confluence(side: str, reasons: list[str]) -> bool:
+    tags = {row.partition(":")[0] for row in reasons}
+    return len(CONFLUENCE_TOKENS[side] & tags) >= 2
+
+
+def _score_without_group(side: str, score: float, reasons: list[str], excluded: tuple[str, ...]) -> float:
+    """Remove direct points and only the bonus that depended on this group."""
+    remaining = [row for row in reasons if row.partition(":")[0] not in excluded]
+    remove_bonus = not _has_confluence(side, remaining)
     for row in reasons:
-        for tok in tokens:
-            if row.startswith(tok + ":") or row == tok:
-                try:
-                    total += float(row.split(":", 1)[1])
-                except (IndexError, ValueError):
-                    pass
-                break
-    return total
+        token, _, points = row.partition(":")
+        if token in excluded or (token == "evidence_confluence" and remove_bonus):
+            score -= _f(points)
+    return round(score, 10)
 
 
 def _closed_1h_close_dt(latest: dict[str, Any]) -> datetime | None:
@@ -311,7 +327,12 @@ def build_trial_context(
     if not imbalance:
         imbalance = range_lock.get("imbalance") if isinstance(range_lock.get("imbalance"), dict) else {}
     nearest_imb = imbalance.get("nearest_active") if isinstance(imbalance.get("nearest_active"), dict) else None
-    if nearest_imb and nearest_imb.get("inverted") and not nearest_imb.get("invalidated"):
+    if (
+        nearest_imb
+        and nearest_imb.get("inverted") is True
+        and not nearest_imb.get("invalidated")
+        and not nearest_imb.get("mitigated")
+    ):
         # inverted gap: direction 1 (bullish origin) acting as resistance after invert → short lean
         if int(nearest_imb.get("direction") or 0) == 1:
             _append_score(scores, evidence, "short", 1.25, "imbalance_inverted_resistance")
@@ -365,29 +386,8 @@ def build_trial_context(
     # Soft confluence when 2+ structure candle-evidence tags agree (joint weight).
     # Pending-break, soft leans, and core_levels_* filter tags do NOT count —
     # core_levels remains soft filter-only weight, never structure confluence.
-    _confluence_tokens = {
-        "long": (
-            "sweep_sell_side_reclaim",
-            "profile_node_bull",
-            "imbalance_inverted_support",
-            "m15_demand_reclaim_w_bottom",
-            "h1_demand_reclaim_w_bottom",
-            "h4_demand_reclaim_w_bottom",
-            "dow_break_lh",
-        ),
-        "short": (
-            "sweep_buy_side_reject",
-            "profile_node_bear",
-            "imbalance_inverted_resistance",
-            "m15_supply_reject_m_top",
-            "h1_supply_reject_m_top",
-            "h4_supply_reject_m_top",
-            "dow_break_hl",
-        ),
-    }
-    for _side, _tokens in _confluence_tokens.items():
-        _hits = sum(1 for token in _tokens if any(token in r for r in evidence[_side]))
-        if _hits >= 2:
+    for _side in ("long", "short"):
+        if _has_confluence(_side, evidence[_side]):
             _append_score(scores, evidence, _side, 0.75, "evidence_confluence")
 
     # Oscillation-box location scores and mid-box threshold lifts are removed.
@@ -720,23 +720,9 @@ def assess_trial_candidate(
     minimum = float(cfg.get("formal_min_score", 7.0))
 
     # Dow mid-low only: strip Dow tags and re-check — Dow alone cannot cross formal.
-    _dow_tokens = (
-        "dow_break_hl",
-        "dow_break_lh",
-        "dow_bos_same_way_up",
-        "dow_bos_same_way_down",
-    )
-    _dow_present = any(tok in reason_text for tok in _dow_tokens)
-    if _dow_present:
-        _score_wo_dow = score
-        for r in reasons:
-            for tok in _dow_tokens:
-                if r.startswith(tok + ":") or r == tok:
-                    try:
-                        _score_wo_dow -= float(r.split(":", 1)[1])
-                    except (IndexError, ValueError):
-                        pass
-                    break
+    tags = {row.partition(":")[0] for row in reasons}
+    if tags.intersection(DOW_TOKENS):
+        _score_wo_dow = _score_without_group(side, score, reasons, DOW_TOKENS)
         _poi_stack = zone_source in {"ifvg_zone", "imbalance_zone", "fibonacci_ote"} or any(
             tok in reason_text
             for tok in (
@@ -759,8 +745,8 @@ def assess_trial_candidate(
             hard_blocks.append("dow_alone_cannot_cross_formal")
 
     # M-top / W-bottom stay at 0.2 and cannot be the last increment over formal_min.
-    if any(tok in reason_text for tok in MW_TOKENS):
-        score_wo_mw = score - _score_token_value(reasons, MW_TOKENS)
+    if tags.intersection(MW_TOKENS):
+        score_wo_mw = _score_without_group(side, score, reasons, MW_TOKENS)
         if score_wo_mw < minimum <= score:
             hard_blocks.append("mw_cannot_be_last_increment_over_formal")
 
