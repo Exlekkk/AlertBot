@@ -6,7 +6,10 @@ from typing import Any
 from engine.trend_config import TREND_ENGINE_CONFIG
 from engine.volume_profile import attach_vp_fields, block_formal_long, block_formal_short
 from engine.range_lock import attach_range_lock_fields
-from engine.trial_decision import assess_trial_candidate, build_trial_context
+from engine.trial_decision import MAIN_STORY_LOCATIONS, assess_trial_candidate, build_trial_context, same_formal_box
+
+
+_CHASE_REJECTION = "secondary_revalidation_secondary_already_chased"
 
 
 LOWER_ALERT_TYPES = {
@@ -300,6 +303,7 @@ def _evaluate_pending_confirmation(
         update = _clear_pending(observation_state)
         update["last_pending_reject_reason"] = reason
         update["last_pending_reject_open_time"] = current_bar
+        update["last_pending_reject_zone"] = pending["zone"]
         update["last_price"] = close
         return None, update
 
@@ -389,6 +393,22 @@ def _evaluate_pending_confirmation(
 def _ordered_zone(zone: tuple[float, float]) -> tuple[float, float]:
     low, high = float(zone[0]), float(zone[1])
     return (round(min(low, high), 2), round(max(low, high), 2))
+
+
+def _independent_after_chase(state: dict, selected: dict | None) -> bool:
+    if state.get("last_pending_reject_reason") != _CHASE_REJECTION:
+        return False
+    if not selected or selected["source"] not in MAIN_STORY_LOCATIONS:
+        return False
+    old = state.get("last_pending_reject_zone")
+    if not isinstance(old, (list, tuple)) or len(old) != 2:
+        return False
+    try:
+        previous = _ordered_zone(old)
+    except (ValueError, TypeError):
+        return False
+    current = _ordered_zone(selected["zone"])
+    return previous[0] < previous[1] and current[0] < current[1] and not same_formal_box(previous, current)
 
 
 def _pick_take_profit_zone(
@@ -798,9 +818,10 @@ def decide_key_zone_observation(
     if pending_decision is not None:
         return pending_decision
 
+    rejected = None
     if observation_state.get("last_pending_reject_open_time") == current_bar:
         reason = str(observation_state.get("last_pending_reject_reason", "pending_revalidation_failed"))
-        return attach_range_lock_fields(
+        rejected = attach_range_lock_fields(
             attach_vp_fields(
                 {
                     "symbol": symbol,
@@ -830,11 +851,16 @@ def decide_key_zone_observation(
             range_lock,
         )
 
+        if reason != _CHASE_REJECTION:
+            return rejected
+
     no_touch_debug: dict[str, Any] = {}
     selected = _select_zone(
         klines_1h, liq, msb, ict=ict, vp=vp, evidence_bundle=evidence_bundle,
         no_touch_debug=no_touch_debug,
     )
+    if rejected is not None and not _independent_after_chase(observation_state, selected):
+        return rejected
     if not selected:
         update = dict(observation_state)
         update.update({
@@ -1055,6 +1081,10 @@ def decide_key_zone_observation(
         "EARLY_LONG_TRIAL",
         "EARLY_SHORT_TRIAL",
     }
+    # Only an independently eligible trial may replace a rejected parent.
+    # A passive or blocked candidate must not consume the old cooldown state.
+    if rejected is not None and not (should_alert and formal_trial_alert):
+        return rejected
     if should_alert and formal_trial_alert:
         update.update(
             {
@@ -1140,4 +1170,6 @@ def decide_key_zone_observation(
         "evidence_bundle_keys": trial_context.get("evidence_bundle_keys", []),
         "observation_update": update,
     }
+    if rejected is not None:
+        decision["pending_release"] = observation_state
     return attach_range_lock_fields(attach_vp_fields(decision, vp, vp_reasons), range_lock)

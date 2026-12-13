@@ -467,6 +467,13 @@ def build_trial_context(
     }
 
 
+def same_formal_box(first: tuple[float, float], second: tuple[float, float]) -> bool:
+    """The existing cooldown compares overlap with the narrower interval."""
+    overlap = max(0.0, min(first[1], second[1]) - max(first[0], second[0]))
+    minimum_width = max(min(first[1] - first[0], second[1] - second[0]), 1e-9)
+    return overlap / minimum_width >= 0.60
+
+
 def _bars_between(current_open_time: int, previous_open_time: Any) -> int | None:
     if previous_open_time in (None, ""):
         return None
@@ -683,11 +690,10 @@ def assess_trial_candidate(
         and previous_source in location_family
         and None not in {current_box_low, current_box_high, previous_box_low, previous_box_high}
     ):
-        current_low, current_high = _f(current_box_low), _f(current_box_high)
-        previous_low, previous_high = _f(previous_box_low), _f(previous_box_high)
-        overlap = max(0.0, min(current_high, previous_high) - max(current_low, previous_low))
-        minimum_width = max(min(current_high - current_low, previous_high - previous_low), 1e-9)
-        same_box = overlap / minimum_width >= 0.60
+        same_box = same_formal_box(
+            (_f(current_box_low), _f(current_box_high)),
+            (_f(previous_box_low), _f(previous_box_high)),
+        )
     bars_since_flip = _bars_between(int(current_bar), observation_state.get("last_formal_open_time")) if current_bar is not None else None
     new_event_now = bool(
         breakout_matches

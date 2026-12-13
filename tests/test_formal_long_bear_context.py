@@ -136,8 +136,10 @@ class ExchangeCandleRegressionTests(unittest.TestCase):
         bars = self._windows("2026-12-04T00:00:00+08:00")
         # Supply a neutral forming bar so the live scanner still drops the last
         # bar through its normal fetch path; no future prices enter the scan.
-        def get_klines(_symbol, interval, limit):
+        def get_klines(_symbol, interval, limit, *, end_time=None):
             rows = deepcopy(bars[interval])
+            if end_time is not None:
+                return asof(rows, end_time, limit)
             last = rows[-1]
             start = last["close_time"] + 1
             close = last["close"]

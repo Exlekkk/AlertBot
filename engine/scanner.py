@@ -11,7 +11,7 @@ from engine.framework import build_htf_bias_context
 from engine.liquidity import build_liquidity_context
 from engine.key_zones import decide_key_zone_observation
 from engine.late_filter import apply_late_filter
-from engine.market_data import BinanceMarketDataClient
+from engine.market_data import BinanceMarketDataClient, closed_as_of
 from engine.runtime_state import RuntimeStateStore
 from engine.range_lock import build_range_lock_context
 from engine.sweep_hunter import attach_path_context, build_sweep_context, merge_sweep_into_liquidity
@@ -46,9 +46,16 @@ class AMSTScanner:
         self.runtime_state = RuntimeStateStore()
         self.logger = get_logger("scanner", WEBHOOK_LOG_FILE)
 
-    def _fetch_enriched(self, interval: str) -> list[dict]:
-        klines = self.market_data.get_klines(self.symbol, interval=interval, limit=KLINE_LIMIT)
-        return enrich_klines(klines[:-1])
+    def _fetch_enriched(self, interval: str, *, as_of: int | None = None) -> list[dict]:
+        if as_of is None:
+            klines = self.market_data.get_klines(self.symbol, interval=interval, limit=KLINE_LIMIT)
+            return enrich_klines(klines[:-1])
+        # Anchor the request as well as the filter. Otherwise later 15m closes
+        # displace the oldest bars and change recursive indicator warm-up.
+        klines = self.market_data.get_klines(
+            self.symbol, interval=interval, limit=KLINE_LIMIT, end_time=as_of
+        )
+        return enrich_klines(closed_as_of(klines, as_of, KLINE_LIMIT - 1))
 
     def _htf_context(
         self,
@@ -168,8 +175,9 @@ class AMSTScanner:
 
     def run_once(self) -> dict[str, Any]:
         try:
-            klines_4h = self._fetch_enriched("4h")
             klines_1h = self._fetch_enriched("1h")
+            formal_close = int(klines_1h[-1]["close_time"])
+            klines_4h = self._fetch_enriched("4h", as_of=formal_close)
             liq = build_liquidity_context(klines_1h)
             chart_1h = build_chart_context(klines_1h)
             # ICT/MSB builders hard-deleted. msb shell carries OTE/fibonacci only.
@@ -201,7 +209,7 @@ class AMSTScanner:
             # Per-TF structure: supply M-top (short aux) + independent demand W-bottom (long aux).
             # Each TF runs on its own closed bars + own IFVG zones — never copy 15m into 1H/4H.
             try:
-                klines_15m = self._fetch_enriched("15m")
+                klines_15m = self._fetch_enriched("15m", as_of=formal_close)
             except Exception as exc_15m:
                 self.logger.warning("klines_15m_fetch_failed error=%s", exc_15m)
                 klines_15m = []
@@ -217,8 +225,8 @@ class AMSTScanner:
             # 15m cites closed 1H imbalance bands as proximate zones. Tag the
             # source; do not present them as 15m-formed. History/replay uses
             # then-current (as-of) lookups so a later-closed 1H state cannot
-            # leak into an earlier 15m event. Live fetch already drops the
-            # forming 1H bar; as-of keeps that contemporaneous snapshot.
+            # leak into an earlier 15m event. A delayed 15m feed can still
+            # end before the formal close, so use its own timestamp here.
             ltf_event_time = None
             if klines_15m:
                 try:
@@ -343,6 +351,11 @@ class AMSTScanner:
                         ict=ict,
                         evidence_bundle=evidence_bundle,
                     )
+                    # A chased parent stays retired on dedupe or send failure.
+                    # Do not persist the replacement's pending state until sent.
+                    release = observation.pop("pending_release", None)
+                    if release is not None:
+                        save_observation_state(self.symbol, "1h", release)
                     if observation.get("observation_update") is not None and not observation.get("should_alert"):
                         save_observation_state(self.symbol, "1h", observation["observation_update"])
                     # Publish the key-zone decision even when it does not alert,
@@ -364,6 +377,11 @@ class AMSTScanner:
                 # pending state even though no Telegram message is sent.
                 save_observation_state(self.symbol, "1h", decision["observation_update"])
             decision["evidence"] = evidence_bundle
+            decision["formal_close_time"] = formal_close
+            decision["evidence_close_times"] = {
+                "15m": ltf_event_time,
+                "4h": klines_4h[-1].get("close_time") if klines_4h else None,
+            }
             decision["signature"] = make_snapshot_key(decision)
             self.logger.info("trend_decision_debug symbol=%s payload=%s", self.symbol, decision)
 

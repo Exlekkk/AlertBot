@@ -144,9 +144,9 @@ class TelegramSendTests(unittest.TestCase):
 
         fetch_calls: list[str] = []
 
-        def fake_fetch(self, interval: str):
+        def fake_fetch(self, interval: str, *, as_of=None):
             fetch_calls.append(interval)
-            return [{"close": 100.0, "ema10": 2.0, "ema20": 1.0, "volume": 100.0, "atr": 1.0}] * 30
+            return [{"close_time": 3600000, "close": 100.0, "ema10": 2.0, "ema20": 1.0, "volume": 100.0, "atr": 1.0}] * 30
 
         liq = {
             "sweep_type": "sellside",
@@ -442,9 +442,9 @@ class ScannerPipelineTests(unittest.TestCase):
 
         calls: list[str] = []
 
-        def fake_fetch(self, interval: str):
+        def fake_fetch(self, interval: str, *, as_of=None):
             calls.append(interval)
-            return [{"close": 100.0, "ema10": 1.0, "ema20": 1.0, "volume": 100.0, "atr": 1.0}] * 30
+            return [{"close_time": 3600000, "close": 100.0, "ema10": 1.0, "ema20": 1.0, "volume": 100.0, "atr": 1.0}] * 30
 
         with patch.object(AMSTScanner, "_fetch_enriched", fake_fetch), \
              patch("engine.scanner.get_logger", return_value=Mock()), \
@@ -1672,7 +1672,7 @@ class V139LayeredDecisionTests(unittest.TestCase):
         from engine.scanner import AMSTScanner
         from services.telegram import TelegramSendError
 
-        bars = [self._bar(10000, 10050, 9950, 10000) for _ in range(30)]
+        bars = [dict(self._bar(10000, 10050, 9950, 10000), close_time=i * 3600000) for i in range(30)]
         observation = {
             "symbol": "BTCUSDT",
             "timeframe": "1h",

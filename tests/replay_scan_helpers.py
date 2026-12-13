@@ -10,6 +10,8 @@ from engine.ifvg import build_ifvg_context, cite_htf_ifvg_for_ltf_event, supply_
 from engine.indicators import enrich_klines
 from engine.late_filter import apply_late_filter
 from engine.liquidity import build_liquidity_context
+from engine.market_data import closed_as_of
+from config import KLINE_LIMIT
 from engine.m15_w_bottom import (
     build_structure_15m_demand_context,
     build_structure_1h_demand_context,
@@ -40,8 +42,10 @@ def build_scan_inputs(
     klines_15m_raw: list[dict[str, Any]],
 ) -> dict[str, Any]:
     klines_1h = enrich_klines(klines_1h_raw)
-    klines_4h = enrich_klines(klines_4h_raw)
-    klines_15m = enrich_klines(klines_15m_raw) if klines_15m_raw else []
+    cutoff = int(klines_1h[-1]["close_time"])
+    klines_4h = enrich_klines(closed_as_of(klines_4h_raw, cutoff, KLINE_LIMIT - 1))
+    raw_15m = closed_as_of(klines_15m_raw, cutoff, KLINE_LIMIT - 1)
+    klines_15m = enrich_klines(raw_15m) if raw_15m else []
     liq = build_liquidity_context(klines_1h)
     chart_1h = build_chart_context(klines_1h)
     msb = {"direction": "neutral", "fibonacci": chart_1h.get("fibonacci", {})}

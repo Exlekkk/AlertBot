@@ -4,6 +4,7 @@ from typing import Any
 
 from engine.chart_indicators import build_chart_context
 from engine.liquidity import build_liquidity_context
+from engine.sweep_hunter import build_sweep_context
 
 
 def _vote(scores: dict[str, float], side: str, weight: float) -> None:
@@ -67,7 +68,11 @@ def build_htf_bias_context(
         evidence.append(f"fibonacci_{fib_direction}")
 
     # H4 bias: evidence / sweep_hunter path only — no legacy liq +3.5 fields.
-    sweep_ctx = liquidity.get("sweep_hunter") if isinstance(liquidity.get("sweep_hunter"), dict) else {}
+    sweep_ctx = liquidity.get("sweep_hunter")
+    if not isinstance(sweep_ctx, dict) or sweep_ctx.get("timeframe") != "4h":
+        # The generic liquidity builder has no LSH map. Never borrow a lower
+        # timeframe's sweep or feed this 4H map into the 1H entry score.
+        sweep_ctx = build_sweep_context(klines_4h, timeframe="4h")
     if sweep_ctx.get("swept") and sweep_ctx.get("recent_sweep_valid"):
         if sweep_ctx.get("side") == "sell_side" and sweep_ctx.get("reclaim_or_reject") == "reclaim":
             _vote(scores, "bull", 1.5)
